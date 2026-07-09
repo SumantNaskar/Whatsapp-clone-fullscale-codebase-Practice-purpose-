@@ -12,11 +12,10 @@ class Token(BaseModel):
     user_id: int
     username: str
 
-class CreateGroup(BaseModel):
-    id: int
-    members: list[str]
+class ChatCreate(BaseModel):
+    member_usernames: list[str]
     is_group: bool = False
-    name: Optional[str]
+    title: Optional[str] = None
 
 class ChatOut(BaseModel):
     id: int

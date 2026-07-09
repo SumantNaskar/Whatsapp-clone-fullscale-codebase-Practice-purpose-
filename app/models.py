@@ -16,7 +16,7 @@ class Chat(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     is_group = Column(Boolean, default=False, nullable=False)
-    name = Column(String(100), nullable=True)
+    title = Column(String(100), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     members = relationship("ChatMember", back_populates="chat")
@@ -41,7 +41,7 @@ class DeviceKey(Base):
     identity_device_key = Column(LargeBinary, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
-class PushTokens(Base):
+class PushToken(Base):
     __tablename__ = "push_tokens"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
