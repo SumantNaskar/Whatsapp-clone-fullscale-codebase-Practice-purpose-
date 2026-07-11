@@ -40,11 +40,11 @@ def create_chat(payload:ChatCreate, current_user:User=Depends(get_current_user),
     found = {m.username for m in members}
     missing = set(payload.member_usernames) - found
     if missing:
-        raise HTTPException(status_code=404, detail="Users not found:"+",".join(missing))
+        raise HTTPException(status_code=404, detail="Members missing")
     if payload.is_group and not payload.title:
-        raise HTTPException(status_code=400, detail="Group chat requires title")
-
-    chat = Chat(is_group=payload.is_group, title=payload.title)
+        raise HTTPException(status_code=401, detail="Group needs title")
+    
+    chat = Chat(payload.is_group, payload.title)
     db.add(chat)
     db.flush()
 
@@ -53,4 +53,86 @@ def create_chat(payload:ChatCreate, current_user:User=Depends(get_current_user),
     db.commit()
     db.refresh(chat)
     return chat
+
+@router.get("/chats", response_model=list[ChatOut])
+def list_my_chats(current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
+    return (
+        db.query(Chat)
+        .join(ChatMember, Chat.id == ChatMember.chat_id)
+        .filter(ChatMember.user_id == current_user.id)
+        .all()
+    )
+
+@router.get("/chats/{chat_id}/messages")
+def get_chat_history(chat_id:int, limit:int=50,
+                     current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
+    membership = db.query(ChatMember).filter(
+        ChatMember.chat_id == chat_id, ChatMember.user_id == current_user.id
+    ).first
+
+    rows = cassandra_get_history(chat_id, limit=limit)
+    return [
+        {
+            "chat_id": r.chat_id,
+            "sent_at": r.sent_at.isoformat(),
+            "message_id": str(r.message_id),
+            "sender_id": r.sender_id,
+            "content": r.content,
+            "status": r.status
+        }
+        for r in reversed(rows)
+    ]
+
+@router.get("/users/{user_id}/presence")
+async def get_presence(user_id:int, current_user:User=Depends(get_current_user)):
+    online = await manager.is_online(user_id)
+    last_seen = await manager.get_last_seen(user_id)
+    return {"user_id":user_id, "online":online, "last_seen":last_seen}
+
+class DeviceKeyRegister(BaseModel):
+    device_id:str
+    public_key:str
+
+@router.post("/devices/keys")
+def register_device_key_route(payload:DeviceKeyRegister, current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
+    key_bytes = base64.b64decode(payload.public_key_b64)
+    db.add(DeviceKey(user_id=current_user.id, device_id=payload.deivce_id), identity_public_key=key_bytes)
+    db.commit()
+    return {"status": "registered"}
+
+@router.get("/users/{user_id}/devices/{device_id}/key")
+def get_device_key_route(user_id:int, device_id:str, current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
+    record = db.query(DeviceKey).filter(DeviceKey.user_id == user_id, DeviceKey.device_id == device_id).first()
+    if not record:
+        raise HTTPException(status_code=404, detail="No key registered for this device")
+    return {"public_key_b64": base64.b64encode(record.identity_device_key).decode("ascii")}
+
+class PushTokenregister(BaseModel):
+    device_id:str
+    platfrom:str
+    push_token:str
+
+@router.post("/device/push-token")
+def register_push_token(payload:PushTokenregister, current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
+    db.add(PushToken(
+        user_id=current_user.id, device_id=payload.device_id,
+        platform=payload.platfrom, push_token=payload.push_token
+    ))
+    db.commit()
+    return {"status": "registered"}
+
+class UploadUrlRequest(BaseModel):
+    content_type: str
+
+@router.post("/media/upload-url")
+def get_upload_url(payload:UploadUrlRequest, current_user:User=Depends(get_current_user)):
+    ensure_bucket_exists()
+    object_key = str(current_user.id) + "/" + str(uuid.uuid4())
+    return {
+        "object_key": object_key,
+        "upload_url": generate_upload_url(object_key, payload.content_type),
+        "cdn_url": generate_download_url(object_key)
+    }
+
+
 

@@ -10,7 +10,7 @@ def get_producer():
         _producer = Producer({"bootstrap.servers":KAFKA_BOOTDTRAP_SERVERS})
     return _producer
 
-def publish_message_event(chat_id, message_id, sender_id, sent_at):
+def publish_message_created(chat_id, message_id, sender_id, sent_at):
     producer = get_producer()
     event = {
         "chat_id": str(chat_id),
