@@ -110,6 +110,32 @@ In the third row the relay forgot that it had published, so it published all 20 
 recognised the repeats and dropped them. The random kills never hit that short gap, which is why the
 first three rows crash at exact points.
 
+### Messages per second and delivery time
+
+`python -m scripts.load_test` connects 300 users through nginx. Half of them send, at a fixed total
+rate for 10 seconds, whether or not the system keeps up. ACK is how long the sender waits to know
+the message is safe. Delivery is from sending to the friend's socket. No accepted message was lost in any run.
+
+| Fan-out consumers | Sent per second | Delivered per second | ACK, median | Delivery, median | Delivery, 95% | Delivery, 99% |
+|---|---|---|---|---|---|---|
+| 1 | 25 | 25 | 6 ms | 108 ms | 146 ms | 162 ms |
+| 1 | 50 | 49 | 6 ms | 104 ms | 152 ms | 162 ms |
+| 1 | 100 | 99 | 7 ms | 119 ms | 175 ms | 193 ms |
+| 1 | 200 | 197 | 8 ms | 165 ms | 500 ms | 706 ms |
+| 1 | 300 | **272** | 9 ms | 660 ms | 1060 ms | 1128 ms |
+| 1 | 400 | **250** | 802 ms | 3825 ms | 6172 ms | 8043 ms |
+| 3 | 200 | 197 | 10 ms | 145 ms | 191 ms | 203 ms |
+| 3 | 400 | **336** | 902 ms | 1059 ms | 1831 ms | 3483 ms |
+| 3 | 600 | **336** | 3959 ms | 4107 ms | 7474 ms | 9081 ms |
+
+- **At light load, about 0.1 seconds is mostly waiting.** The relay looks for work every 0.1 seconds,
+  and an idle consumer every 0.05.
+- **One fan-out consumer handles about 250 to 270 messages a second.** Beyond that a queue grows, so
+  delivery time depends on how long the overload lasts. At 300 a second the ACK was still fast: the
+  outbox hides the queue from the sender.
+- **Three consumers move the bottleneck.** They reached 336 a second, and then the gateways became
+  the limit: each used about 1.6 CPU cores, while the consumers used less than half a core each.
+
 ## Settings
 
 All are environment variables. The defaults match `docker-compose.yml`.

@@ -411,6 +411,19 @@ docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-se
 ```
 **Expect:** `LAG` is the number of unread events. It returns to 0 after `docker compose start fanout`.
 
+### Lab 8: find the bottleneck
+Run `python -m scripts.load_test --rates 200 400`, with `docker stats` open in another terminal.
+Then add two more fan-out consumers and repeat:
+```powershell
+docker compose up -d --no-deps --scale fanout=3 fanout
+```
+**Expect:** more messages per second, but not three times as many. Which container is busy now? Why
+would a fourth consumer change nothing? ([section 5](#5-kafka-order-offsets-and-delivery))
+Our numbers are in the [README](../README.md#messages-per-second-and-delivery-time).
+
+Notice that the test sends at a fixed rate even when replies are slow. A test that waits for each
+reply before sending the next message slows down together with the system, and so hides the problem.
+
 ## 12. What happens when each part fails
 
 | Down | Sending | Receiving live | Data lost? |
