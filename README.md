@@ -11,6 +11,7 @@ is part of the lesson.
 | [docs/guide.md](docs/guide.md) | The course: concepts, the code behind each, and labs that break things on purpose |
 | [FEATURES.md](FEATURES.md) | Every feature, and the concept behind it |
 | [docs/core-features.md](docs/core-features.md) | The second course: what it takes to build each feature well |
+| [docs/review.md](docs/review.md) | The review before merging: method, findings, and what remains open |
 | [app/bugs.md](app/bugs.md) | Every bug this project had, by layer, with the concept it teaches |
 | [tests/](tests) | Each concept as a small runnable example |
 
