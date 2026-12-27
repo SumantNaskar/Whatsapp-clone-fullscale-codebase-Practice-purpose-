@@ -28,6 +28,9 @@ MIGRATIONS = [
         "ALTER TABLE outbox_events ADD COLUMN IF NOT EXISTS kind VARCHAR(20) NOT NULL DEFAULT 'MESSAGE'",
         "ALTER TABLE outbox_events ADD COLUMN IF NOT EXISTS payload JSON",
     ]),
+    ("find a user's chats", [
+        "CREATE INDEX IF NOT EXISTS ix_chat_member_user ON chat_members (user_id)",
+    ]),
 ]
 
 def migrate(connection):

@@ -304,3 +304,90 @@ skew. Martin Kleppmann, *Designing Data-Intensive Applications* (2017), chapter 
 Sadalage, *Refactoring Databases* (2006).
 
 ---
+
+## 5. Paging and catching up: where exactly were we?
+
+**Problem.** Two features need the same thing, a *position* in a list that keeps growing.
+
+- *Scrolling back.* "Give me page 3" fails when messages arrive while you read: everything shifts, and page 3
+  now repeats part of page 2.
+- *Catching up.* A phone leaves a tunnel and asks for what it missed. Missed since *when*, according to
+  *whose* clock?
+
+**Definitions.** An *offset* counts from the end of the list, so it changes meaning whenever something is
+added. A *cursor* names an element, and that element stays where it is. A *total order* is one in which any two
+different elements are comparable. A cursor is only exact in a total order.
+
+**Design, scrolling back.** `GET /chats/7/messages?before=...&before_id=...` returns the page before a given
+message. Why two values? `sent_at` has milliseconds, so two messages can share one. Then `sent_at` alone
+isn't a total order: if a page ends between the two, "before 12:00:00.123" skips the second. The pair
+`(sent_at, message_id)` never ties, and it is also the order in which Cassandra stores the rows. So this
+"page" is one contiguous read, as fast at message 100,000 as at message 10.
+
+**Design, catching up.** Cassandra now has two tables about each chat:
+
+| Table | Holds | Answers |
+|---|---|---|
+| `messages` | What the chat looks like now | "Show me the conversation" |
+| `chat_log` | What happened, in order, with pointers to the messages | "What changed since I left?" |
+
+The first is a *view* of the second. The log is needed because "everything newer than *t*" can't be asked of
+`messages`: if a week-old message is edited today, its place in `messages` is still a week ago.
+
+```mermaid
+sequenceDiagram
+    participant D as Device
+    participant G as Gateway
+    participant C as chat_log
+    D->>G: SYNC, my latest position in each chat
+    loop each chat, page by page
+        G->>C: events after that position
+        G-->>D: envelopes, in order
+    end
+    G-->>D: SYNC_DONE
+```
+
+**Who remembers the position?** The device. The server knows what it *sent*, but only the device knows what
+*arrived*. This is the *end-to-end argument*: a function that can only be done correctly with knowledge held at
+the endpoints belongs at the endpoints.
+
+**Why it holds.** We want: *after SYNC_DONE, the device has every event of the chat*. Let *p* be the device's
+position in a chat. Three things could break the claim.
+
+1. *An event enters the log behind p.* Events are stamped by the gateway that accepts them. Two gateways may
+   stamp *a* before *b* and yet have them stored in the order *b*, *a*. A device that saw only *b* would then
+   never ask for *a*. So the server starts 10 seconds before *p*. This assumes that no event is overtaken by
+   more than 10 seconds, which is an assumption about clocks and load, and not a certainty.
+2. *Live events jump ahead.* While the device catches up, new events also arrive live. If it moved *p* forward
+   for one of those and then lost its connection, it would skip whatever was still missing. So *p* may only
+   move after `SYNC_DONE`.
+3. *Something is sent twice.* It is: both the overlap and the live events cause repeats. Every event has an
+   `event_id`, and the device ignores those it knows. This is at-least-once delivery again.
+
+Point 1 trades a possible gap for certain repeats. A gap can't be detected, and a repeat can. Prefer
+errors that somebody notices.
+
+**Current state, not old events.** The log stores only *that* a message changed. The content is read from
+`messages` at the moment of catching up. A device that missed five edits gets the final text, and chapter 6
+relies on this to make deletion real.
+
+**Cost.** The log is a second write for every message. It is kept for 30 days, so that it doesn't grow forever.
+A device that was away longer is told to `reload`, which means to use the scrolling endpoint. And a
+reconnect reads one log per chat. If a gateway dies, thousands of devices do this at once.
+
+**Evidence.** `test_paging_back_visits_every_message_once` puts 23 messages into *one* millisecond.
+`test_only_newer_events_plus_the_overlap` checks point 1. On the real servers, Bob misses 450 messages and gets
+each exactly once.
+
+**Exercises.**
+1. Could the outbox's `id`, which counts 1, 2, 3, replace the timestamp and make the overlap unnecessary? Hint:
+   two transactions take ids 5 and 6. Which commits first?
+2. In `test_paging_back_visits_every_message_once`, leave out `before_id`. How many messages are lost, and on
+   what does the number depend?
+3. A user in 2,000 chats reconnects. Design a cheaper way to find the chats in which anything happened.
+
+**Further reading.** Saltzer, Reed and Clark, *End-to-End Arguments in System Design* (1984). Leslie Lamport,
+*Time, Clocks, and the Ordering of Events in a Distributed System* (1978). Jay Kreps, *The Log* (2013), on
+tables as views of logs.
+
+---

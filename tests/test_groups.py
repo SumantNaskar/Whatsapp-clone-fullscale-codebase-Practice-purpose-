@@ -64,7 +64,7 @@ def test_everyone_hears_even_the_person_removed(client, group, sessions, monkeyp
     client.delete(f"/chats/{group}/members/2", headers=headers(1))
     with sessions() as db:
         event = db.query(models.OutboxEvent).order_by(models.OutboxEvent.id.desc()).first()
-        event = {"kind": event.kind, "chat_id": group, "sender_id": 1, "sent_at": event.sent_at, "payload": event.payload}
+        event = {"kind": event.kind, "message_id": event.message_id, "chat_id": group, "sender_id": 1, "sent_at": event.sent_at, "payload": event.payload}
     client.portal.call(kafka_fanout_consumer.handle_event, event)
     assert sorted(sent) == [(1, "removed"), (2, "removed")]
 

@@ -77,6 +77,11 @@ class ProfileOut(BaseModel):
 class PingIn(BaseModel):
     type: Literal["PING"]
 
+class SyncIn(BaseModel):
+    """Sent after reconnecting: for each chat, the latest "at" this device has seen."""
+    type: Literal["SYNC"]
+    cursors: dict[int, datetime] = Field(max_length=5000)
+
 class MessageIn(BaseModel):
     type: Literal["MESSAGE"]
     chat_id: int
@@ -96,5 +101,5 @@ class TypingIn(BaseModel):
     chat_id: int
 
 ClientEnvelope = TypeAdapter(
-    Annotated[Union[PingIn, MessageIn, ReceiptIn, TypingIn], Field(discriminator="type")]
+    Annotated[Union[PingIn, SyncIn, MessageIn, ReceiptIn, TypingIn], Field(discriminator="type")]
 )

@@ -14,7 +14,8 @@ from app.auth import get_current_user_ws_token
 from app.connection_manager import manager
 from app.cassandra_db import update_message_status, get_message
 from app.outbox import enqueue_message
-from app.schemas import ClientEnvelope, MessageIn, PingIn, ReceiptIn, TypingIn
+from app.schemas import ClientEnvelope, MessageIn, PingIn, ReceiptIn, SyncIn, TypingIn
+from app.sync import catch_up
 
 router = APIRouter()
 
@@ -61,6 +62,10 @@ async def handle_envelope(user_id:int, device_id:str, websocket:WebSocket, envel
     if isinstance(envelope, PingIn):
         await manager.heartbeat(user_id, device_id)
         await websocket.send_json({"type": "PONG"})
+        return
+
+    if isinstance(envelope, SyncIn):
+        await catch_up(user_id, device_id, websocket, envelope.cursors)
         return
 
     # Being logged in isn't enough: every other envelope acts on a chat, so check membership

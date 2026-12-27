@@ -535,25 +535,23 @@ behind (Cassandra), and presence is only ever a good guess (Redis).
 
 Good next exercises, roughly easiest first:
 
-1. **Catching up after being offline.** History has a `limit` but no way to page back. Add a
-   `before` cursor based on `sent_at`.
-2. **Group receipts.** One `status` per message can't say who has read it. What should the key be?
-3. **Dead letters.** Malformed events are only logged. Send them to a second topic.
-4. **Observability.** `print` isn't enough. Measure the outbox's oldest unpublished row and the
+1. **Group receipts.** One `status` per message can't say who has read it. What should the key be?
+2. **Dead letters.** Malformed events are only logged. Send them to a second topic.
+3. **Observability.** `print` isn't enough. Measure the outbox's oldest unpublished row and the
    consumer lag, and pass one id through every step.
-5. **Tokens in URLs.** The WebSocket token is in the query string, where logs can record it. Send it
+4. **Tokens in URLs.** The WebSocket token is in the query string, where logs can record it. Send it
    as the first message instead.
-6. **Schema changes.** `app/migrations.py` runs a list of steps in order. Replace it with Alembic, and find out
+5. **Schema changes.** `app/migrations.py` runs a list of steps in order. Replace it with Alembic, and find out
    what that adds.
-7. **Atomic cleanup.** `disconnect` reads a Redis key and then deletes it. Make that one step with a
+6. **Atomic cleanup.** `disconnect` reads a Redis key and then deletes it. Make that one step with a
    Lua script.
-8. **Big groups.** Channels are split into batches, but groups aren't. Could a group with 10,000
+7. **Big groups.** Channels are split into batches, but groups aren't. Could a group with 10,000
    members use the same worker? What would happen to the order of messages?
-9. **Real end-to-end encryption.** Connect `app/encryption.py` to the message flow. What can the push
+8. **Real end-to-end encryption.** Connect `app/encryption.py` to the message flow. What can the push
    notification say then?
-10. **More than one node.** Everything runs with a replication factor of 1. Try three Kafka brokers
+9. **More than one node.** Everything runs with a replication factor of 1. Try three Kafka brokers
     and stop one.
-11. **Garbage collector pauses.** A gateway with 25,000 sockets sometimes freezes for 2 seconds. Run
+10. **Garbage collector pauses.** A gateway with 25,000 sockets sometimes freezes for 2 seconds. Run
     four gateways instead of two and measure again.
 ## 14. Glossary
 

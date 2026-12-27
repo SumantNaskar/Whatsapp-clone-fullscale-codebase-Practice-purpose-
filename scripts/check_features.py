@@ -6,6 +6,7 @@ Start everything with "docker compose up -d --build --wait", then run:
     python -m scripts.check_features push         only those whose name contains "push"
 """
 import asyncio
+import json
 import sys
 import uuid
 import httpx
@@ -31,10 +32,34 @@ class Person(Client):
         self.id = user["user_id"]
         self.name = user["username"]
         self.envelopes = []
+        self.positions = {}   # chat_id -> the latest "at" seen there
+        self.synced = True
 
     def on_envelope(self, envelope:dict):
         self.envelopes.append(envelope)
         super().on_envelope(envelope)
+        if envelope["type"] == "SYNC_DONE":
+            self.synced = True
+        # While catching up, live events can be ahead of missed ones, so positions stay where they are
+        if self.synced:
+            self.move_on(envelope)
+
+    def move_on(self, envelope:dict):
+        if "at" in envelope:
+            chat_id = envelope["chat_id"]
+            self.positions[chat_id] = max(envelope["at"], self.positions.get(chat_id, ""))
+
+    async def sync(self):
+        """Ask for everything missed since last time, and return it without repeats."""
+        self.synced, start = False, len(self.envelopes)
+        known = {e.get("event_id") for e in self.envelopes}
+        await self.socket.send(json.dumps({"type": "SYNC", "cursors": self.positions}))
+        if not await wait_until(lambda: self.synced, 30):
+            raise RuntimeError("SYNC was never finished")
+        fresh = {e["event_id"]: e for e in self.envelopes[start:] if "event_id" in e and e["event_id"] not in known}
+        for envelope in fresh.values():
+            self.move_on(envelope)
+        return list(fresh.values())
 
     async def api(self, method:str, path:str, body:dict=None, expect:int=None, **options):
         async with httpx.AsyncClient(base_url=FRONT_DOOR, timeout=30) as http:
@@ -165,6 +190,37 @@ async def group_admin():
         return [m["role"] for m in await carol.api("GET", f"/chats/{group}/members")] == ["admin"]
     outcomes = [await two_admins_leave() for _ in range(20)]
     check(f"two admins leaving at once always leave one behind ({sum(outcomes)} of 20)", all(outcomes))
+
+@feature
+async def history_paging_and_catch_up():
+    alice, bob = await new_people("alice", "bob")
+    chat = await new_chat(alice, bob)
+    first = unique("before the tunnel")
+    missed = [f"{n} "+uuid.uuid4().hex[:6] for n in range(450)]
+    async with alice:
+        async with bob:
+            await alice.say(chat, first)
+            await bob.got("MESSAGE", content=first)
+        for text in missed:   # Bob is in a tunnel
+            await alice.send(chat, text)
+            await asyncio.sleep(0.01)
+        await wait_until(lambda: len(alice.acked) == 451, 30)
+        async def stored():
+            return (await alice.api("GET", f"/chats/{chat}/messages?limit=1"))[0]["content"]
+        for _ in range(60):
+            if await stored() == missed[-1]:
+                break
+            await asyncio.sleep(0.5)
+        async with bob:
+            caught_up = [e["content"] for e in await bob.sync()]
+            check(f"after a break, Bob gets all {len(missed)} missed messages, in order, once each", caught_up == missed)
+            check("a second SYNC finds nothing new", await bob.sync() == [])
+
+    seen, cursor = [], {}
+    while page := await bob.api("GET", f"/chats/{chat}/messages", params={"limit": 100, **cursor}):
+        seen = [m["content"] for m in page] + seen
+        cursor = {"before": page[0]["sent_at"], "before_id": page[0]["message_id"]}
+    check("paging back finds every message once, in order", seen == [first, *missed])
 
 # ---------------------------------------------------------------------------------------------------
 

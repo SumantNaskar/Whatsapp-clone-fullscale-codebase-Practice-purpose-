@@ -21,14 +21,12 @@ def message_fields(row):
         "sent_at": utc_iso(row.sent_at)
     }
 
-def message_envelope(row):
-    return {"type": "MESSAGE", **message_fields(row)}
+def envelope(event:dict, row=None):
+    """Works for a live event and for one read back from the log. row is the message it's about.
 
-def group_envelope(event:dict):
-    return {
-        "type": "GROUP_UPDATE",
-        "chat_id": event["chat_id"],
-        "by": event["sender_id"],
-        "at": utc_iso(event["sent_at"]),
-        **event["payload"]
-    }
+    event_id lets a client ignore repeats. at is where the event stands in the chat's log: a client
+    remembers the latest one per chat, and sends it back in SYNC after being away."""
+    position = {"event_id": str(event["message_id"]), "at": utc_iso(event["sent_at"])}
+    if event["kind"] == "MESSAGE":
+        return {"type": "MESSAGE", **position, **message_fields(row)}
+    return {"type": "GROUP_UPDATE", **position, "chat_id": event["chat_id"], "by": event["sender_id"], **event["payload"]}

@@ -17,7 +17,7 @@ from cassandra.util import uuid_from_time
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.cassandra_db import insert_message
+from app.cassandra_db import append_to_log, insert_message
 from app.database import SessionLocal
 from app.kafka_producer import publish_messages
 from app.models import OutboxEvent
@@ -72,6 +72,7 @@ def store(event:OutboxEvent):
     """Write what this event changes to Cassandra. The relay may repeat this after a crash."""
     if event.kind == "MESSAGE":
         insert_message(event.chat_id, event.sender_id, event.content, event.message_id, event.sent_at)
+    append_to_log(event.chat_id, event.sent_at, event.message_id, event.sender_id, event.kind, event.payload)
 
 def relay_batch(db:Session):
     """Publish the oldest waiting messages. Returns how many were waiting and how many were sent."""

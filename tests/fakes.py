@@ -9,6 +9,7 @@ TYPES = {"chat_id": int, "sender_id": int, "user_id": int, "message_id": uuid.UU
 # Each table's partition key and clustering columns, and whether it's sorted newest first
 TABLES = {
     "messages": (("chat_id", "sent_at", "message_id"), True),
+    "chat_log": (("chat_id", "sent_at", "event_id"), False),
 }
 
 def _stored(value):

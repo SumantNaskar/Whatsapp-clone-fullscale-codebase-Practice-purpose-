@@ -52,7 +52,11 @@ class ChatMember(Base):
     user = relationship("User")
 
     # Nobody joins twice. It also finds a chat's members quickly, which happens for every message
-    __table_args__ = (Index("uq_chat_member", "chat_id", "user_id", unique=True),)
+    __table_args__ = (
+        Index("uq_chat_member", "chat_id", "user_id", unique=True),
+        # The other direction, for "which chats am I in?"
+        Index("ix_chat_member_user", "user_id"),
+    )
 
 class Channel(Base):
     """A chat where only the owner posts. The owner is its only ChatMember, so every rule about

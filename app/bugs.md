@@ -61,3 +61,5 @@
 [x] routes.py: history returned UTC times without saying so. A phone in India would show them five and a half hours off. Time zones at the boundary.
 [x] routes.py: someone who was added to a group could have read everything said before they joined. Authorisation over time.
 [x] outbox.py: Postgres kept microseconds and Cassandra milliseconds, so one message had two different times. One representation everywhere.
+[x] websocket.py: a device that was offline during a group change never learned of it, because the history only holds messages. Now a log of everything that happens in a chat. Logs and views.
+[x] models.py: listing your chats read the whole membership table. Now an index on user_id. Indexes follow queries.

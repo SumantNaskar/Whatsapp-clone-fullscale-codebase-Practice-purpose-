@@ -4,6 +4,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 from typing import Literal
+from datetime import datetime
 import base64
 import uuid
 
@@ -121,7 +122,12 @@ def unsubscribe(chat_id:int, current_user:User=Depends(get_current_user), db:Ses
 
 @router.get("/chats/{chat_id}/messages")
 def get_chat_history(chat_id:int, limit:int=Query(50, ge=1, le=200),
+                     before:datetime=None, before_id:uuid.UUID=None,
                      current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
+    """One page, oldest first. For the page before it, pass the first message's sent_at and message_id
+    as before and before_id. An empty page means there is nothing older."""
+    if before_id is not None and before is None:
+        raise HTTPException(status_code=400, detail="before_id needs before")
     membership = db.query(ChatMember).filter(
         ChatMember.chat_id == chat_id, ChatMember.user_id == current_user.id
     ).first()
@@ -130,7 +136,7 @@ def get_chat_history(chat_id:int, limit:int=Query(50, ge=1, le=200),
 
     # What a group said before you joined wasn't said to you. A channel is public, so there it's all visible
     since = membership.created_at if membership else None
-    rows = cassandra_get_history(chat_id, limit=limit, since=since)
+    rows = cassandra_get_history(chat_id, limit=limit, since=since, before=before, before_id=before_id)
     return [{**message_fields(r), "status": r.status} for r in reversed(rows)]
 
 @router.get("/users/{user_id}/presence")

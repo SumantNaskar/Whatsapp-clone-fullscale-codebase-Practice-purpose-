@@ -6,7 +6,7 @@ from app.models import Channel, ChatMember
 from app.cassandra_db import get_message
 from app.channel_fanout import split_post
 from app.connection_manager import manager
-from app.events import group_envelope, message_envelope
+from app.events import envelope
 from app.kafka_consumer import run_consumer
 
 def run():
@@ -25,7 +25,7 @@ async def handle_event(event:dict):
         if event["kind"] == "GROUP":
             # Someone who was just removed is no longer a member, but needs to know
             recipients = member_ids | {event["payload"].get("user_id", event["sender_id"])}
-            envelope = group_envelope(event)
+            message_row = None
         else:
             recipients = member_ids - {event["sender_id"]}
             # A channel's only member is its owner, so ordinary chats never pay for this lookup.
@@ -36,10 +36,9 @@ async def handle_event(event:dict):
             message_row = get_message(chat_id, event["message_id"], event["sent_at"])
             if message_row is None:
                 return
-            envelope = message_envelope(message_row)
 
     for user_id in recipients:
-        await manager.send_to_user(user_id, envelope)
+        await manager.send_to_user(user_id, envelope(event, message_row))
 
 if __name__ == "__main__":
     run()
