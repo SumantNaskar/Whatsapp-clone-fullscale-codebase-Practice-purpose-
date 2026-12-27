@@ -649,6 +649,18 @@ async def alerts():
         await wait_until(lambda: set(alice.acked) <= set(bob.received), 30)
         check(f"and all {len(alice.acked)} messages arrived", set(alice.acked) <= set(bob.received))
 
+@feature
+async def web_client():
+    async with httpx.AsyncClient(base_url=FRONT_DOOR, timeout=10) as http:
+        page = await http.get("/")
+        check("nginx serves the web client", '<div id="root">' in page.text and page.headers["content-type"].startswith("text/html"))
+        check("with a policy that allows no foreign scripts", "default-src 'self'" in page.headers["content-security-policy"])
+        script = next(part for part in page.text.split('"') if part.startswith("/assets/") and part.endswith(".js"))
+        answer = await http.get(script)
+        check("and its script, to be kept for good", "javascript" in answer.headers["content-type"] and "immutable" in answer.headers["cache-control"])
+        check("a missing file is a 404, not the page", (await http.get("/assets/missing.js")).status_code == 404)
+        check("the API is where it was", (await http.get("/chats")).status_code in (401, 403) and (await http.get("/docs")).status_code == 200)
+
 # ---------------------------------------------------------------------------------------------------
 
 async def main(wanted:list):
