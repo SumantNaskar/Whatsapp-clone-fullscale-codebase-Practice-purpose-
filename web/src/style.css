@@ -18,6 +18,8 @@ small, footer, .empty { color: #666; }
 
 .main { display: grid; grid-template-columns: 300px 1fr; height: 100vh; }
 .main > * { min-width: 0; min-height: 0; }
+main { display: flex; flex-direction: column; }
+main > section { flex: 1; min-height: 0; }
 aside { display: flex; flex-direction: column; background: #fff; border-right: 1px solid #dde0dd; }
 aside header, nav { padding: 10px 12px; }
 nav { display: flex; gap: 6px; border-bottom: 1px solid #dde0dd; }
@@ -49,3 +51,23 @@ ul { list-style: none; margin: 0; padding: 0; }
 .message .text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .message .gone { font-style: italic; color: #666; }
 .message footer { font-size: 12px; text-align: right; }
+
+.composer { padding: 8px 16px; background: #fff; border-top: 1px solid #dde0dd; }
+.composer textarea { resize: none; height: 36px; field-sizing: content; max-height: 140px; }
+.draft { margin: 4px 0; padding-left: 8px; border-left: 3px solid #12715b; display: flex; justify-content: space-between; }
+.message { position: relative; }
+.message blockquote { margin: 0 0 4px; padding: 2px 8px; border-left: 3px solid #12715b; color: #555; font-size: 13px; max-height: 3em; overflow: hidden; }
+.reaction { padding: 0 6px; margin-right: 4px; font-size: 13px; border-radius: 10px; }
+.ticks.read { color: #0b63ce; font-weight: 700; }
+/* Shown for the message under the pointer, or reached with the keyboard */
+.actions { position: absolute; top: -14px; left: 4px; z-index: 1; display: flex; white-space: nowrap; opacity: 0; font-size: 12px; }
+.mine .actions { left: auto; right: 4px; }
+.actions button { padding: 1px 6px; }
+.message:hover .actions, .message:focus-within .actions { opacity: 1; }
+.typing { height: 22px; padding: 0 16px; color: #666; }
+.typing i { display: inline-block; width: 5px; height: 5px; margin-left: 3px; border-radius: 50%; background: #666; animation: dot 1s infinite; }
+.typing i:nth-child(2) { animation-delay: 0.15s; }
+.typing i:nth-child(3) { animation-delay: 0.3s; }
+@keyframes dot { 50% { transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) { .typing i { animation: none; } }
+.notice { display: flex; justify-content: space-between; margin: 0; padding: 8px 16px; background: #fbe9e7; }

@@ -12,6 +12,11 @@ export function Home() {
   const [state, store] = useStore();
   const [page, setPage] = useState<Page>("chat");
 
+  function show(page: Page) {
+    setPage(page);
+    store.open(null); // or messages would count as read while another page covers them
+  }
+
   function open(chatId: number) {
     setPage("chat");
     store.open(chatId).catch(() => {});
@@ -21,16 +26,17 @@ export function Home() {
     <div className="main">
       <aside>
         <header>
-          <strong>{store.me.name}</strong>
+          <strong>{store.me.name}</strong> <small role="status">{state.online ? "" : "not connected"}</small>
         </header>
         <nav>
-          <button onClick={() => setPage("new")}>New chat</button>
-          <button onClick={() => setPage("channels")}>Channels</button>
-          <button onClick={() => setPage("profile")}>Profile</button>
+          <button onClick={() => show("new")}>New chat</button>
+          <button onClick={() => show("channels")}>Channels</button>
+          <button onClick={() => show("profile")}>Profile</button>
         </nav>
         <ChatList onOpen={open} />
       </aside>
       <main>
+        {state.notice && <p className="notice" role="alert">{state.notice} <button onClick={() => store.dismiss()}>OK</button></p>}
         {page === "new" && <NewChat onCreated={open} />}
         {page === "channels" && <Channels onOpen={open} />}
         {page === "profile" && <ProfilePage />}

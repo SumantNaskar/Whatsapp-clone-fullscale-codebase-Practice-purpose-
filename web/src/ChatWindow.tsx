@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { Composer, type Draft } from "./Composer";
 import { GroupPanel } from "./GroupPanel";
-import { MessageRow } from "./MessageRow";
+import { MessageRow, useName } from "./MessageRow";
 import { OtherPerson } from "./OtherPerson";
 import { useStore } from "./store";
 import { chatName, type Chat } from "./types";
@@ -11,6 +12,7 @@ const NEAR = 150; // pixels
 export function ChatWindow({ chatId }: { chatId: number }) {
   const [state, store] = useStore();
   const [showGroup, setShowGroup] = useState(false);
+  const [draft, setDraft] = useState<Draft>(null);
   const chat = state.chats?.find((c) => c.id === chatId);
   if (!chat) return <p className="empty">This chat isn't available</p>;
   return (
@@ -23,7 +25,9 @@ export function ChatWindow({ chatId }: { chatId: number }) {
         {chat.kind === "group" && <button onClick={() => setShowGroup(!showGroup)}>Members</button>}
       </header>
       {showGroup && <GroupPanel chat={chat} />}
-      <Messages chat={chat} onNearTop={() => store.loadOlder(chatId).catch(() => {})} />
+      <Messages chat={chat} onNearTop={() => store.loadOlder(chatId).catch(() => {})} onDraft={setDraft} />
+      {chat.kind !== "channel" && <Typing chatId={chatId} />}
+      {chat.can_post && <Composer chat={chat} draft={draft} onDone={() => setDraft(null)} />}
     </section>
   );
 }
@@ -37,7 +41,18 @@ function BlockButton({ chat }: { chat: Chat }) {
   return <button disabled={busy} onClick={() => run(() => store.block(user_id, !blocked))}>{blocked ? "Unblock" : "Block"}</button>;
 }
 
-function Messages({ chat, onNearTop }: { chat: Chat; onNearTop: () => void }) {
+function Typing({ chatId }: { chatId: number }) {
+  const [state] = useStore();
+  const name = useName(chatId);
+  const who = state.typing[chatId] ?? [];
+  return (
+    <div className="typing" role="status">
+      {who.length > 0 && <>{who.map(name).join(", ")} typing <i /><i /><i /></>}
+    </div>
+  );
+}
+
+function Messages({ chat, onNearTop, onDraft }: { chat: Chat; onNearTop: () => void; onDraft: (draft: Draft) => void }) {
   const [state, store] = useStore();
   const history = state.histories[chat.id];
   const box = useRef<HTMLDivElement>(null);
@@ -67,7 +82,7 @@ function Messages({ chat, onNearTop }: { chat: Chat; onNearTop: () => void }) {
     <div className="messages" ref={box} onScroll={scrolled} role="log" aria-label="Messages">
       {history.complete && <p className="empty">This is where it begins</p>}
       {history.messages.map((message) => (
-        <MessageRow key={message.message_id} chat={chat} message={message} mine={message.sender_id === store.me.id} />
+        <MessageRow key={message.message_id} chat={chat} message={message} mine={message.sender_id === store.me.id} onDraft={onDraft} />
       ))}
     </div>
   );

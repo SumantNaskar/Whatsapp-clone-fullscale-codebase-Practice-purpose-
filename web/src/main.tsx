@@ -11,7 +11,8 @@ function App() {
   // A new token isn't a new user, so only these two decide whether to begin again
   const store = useMemo(() => session && new Store({ id: session.user_id, name: session.username }), [session?.user_id, session?.username]);
   useEffect(() => {
-    store?.start().catch(() => {});
+    store?.start();
+    return () => store?.stop();
   }, [store]);
   if (!store) return <Login />;
   return (

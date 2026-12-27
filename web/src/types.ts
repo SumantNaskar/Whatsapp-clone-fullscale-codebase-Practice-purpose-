@@ -34,3 +34,18 @@ export type Profile = { user_id: number; username: string; display_name: string 
 export function chatName(chat: Chat) {
   return chat.title ?? chat.other?.display_name ?? chat.other?.username ?? "Empty chat";
 }
+
+/** What the server sends over the WebSocket. */
+export type Envelope =
+  | { type: "READY" | "PONG" }
+  | ({ type: "MESSAGE"; event_id: string; at: string } & Message)
+  | ({ type: "MESSAGE_UPDATED"; event_id: string; at: string; by: number; change: "EDIT" | "DELETE" | "REACTION" } & Message)
+  | { type: "GROUP_UPDATE"; event_id: string; at: string; chat_id: number; by: number; action: string; user_id?: number }
+  | { type: "RECEIPT"; chat_id: number; user_id: number; status: "DELIVERED" | "READ"; upto: Reference }
+  | { type: "RECEIPTS"; chat_id: number; receipts: Marks[] }
+  | { type: "TYPING"; chat_id: number; user_id: number }
+  | { type: "ACK"; client_msg_id: string; msg_id: string; sent_at: string }
+  | { type: "ERROR"; detail: string; client_msg_id?: string; retry_after_ms?: number }
+  | { type: "SYNC_DONE"; reload: number[]; left: number[] };
+
+export type Marks = { user_id: number; delivered_upto: Reference | null; read_upto: Reference | null };
