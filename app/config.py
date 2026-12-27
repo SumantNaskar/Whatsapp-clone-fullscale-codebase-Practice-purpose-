@@ -28,6 +28,9 @@ CONSUMER_GROUPS = {
 # Where a worker shows its metrics. 0 turns this off, because two processes on one computer can't share a port
 METRICS_PORT = int(os.getenv("METRICS_PORT", 0))
 
+# DEBUG, INFO, WARNING or ERROR. At INFO, every message leaves a line in each process it passes
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
+
 # Where finished spans go, such as http://jaeger:4318/v1/traces. Empty turns tracing off
 TRACES_URL = os.getenv("TRACES_URL", "")
 # The share of traces to record, from 0 to 1. A busy service would record far fewer than all

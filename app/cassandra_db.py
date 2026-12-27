@@ -6,7 +6,9 @@ import json
 import time
 from datetime import timedelta, timezone
 from cassandra.cluster import Cluster, NoHostAvailable
+from cassandra.policies import RoundRobinPolicy, TokenAwarePolicy
 from app.config import CASSANDRA_HOSTS
+from app.logs import fields, log
 
 # How long a device can be away and still catch up from the log. After that it reloads the history
 LOG_RETENTION = timedelta(days=30)
@@ -70,7 +72,8 @@ def get_cassandra_session():
     
     for attempt in range(10):
         # Cluster holds config and connection pools; connect() returns the Session that runs queries
-        cluster = Cluster(CASSANDRA_HOSTS)
+        # The driver would find both of these out for itself, but complains about it on every start
+        cluster = Cluster(CASSANDRA_HOSTS, protocol_version=5, load_balancing_policy=TokenAwarePolicy(RoundRobinPolicy()))
         try:
             session = cluster.connect()
             session.execute("""
@@ -84,7 +87,7 @@ def get_cassandra_session():
             return _session
         except NoHostAvailable as e:
             cluster.shutdown()
-            print(f"Cassandra not ready yet ({attempt+1}): "+str(e))
+            log.warning("Cassandra not ready yet", extra=fields(attempt=attempt+1, reason=str(e)))
             time.sleep(5)
     
     raise RuntimeError ("Failed to connect after multiple attempts")

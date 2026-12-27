@@ -16,8 +16,9 @@ import json
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app import tracing
+from app import logs, tracing
 from app.blocking import willing
+from app.cassandra_db import get_cassandra_session
 from app.config import CHANNEL_BATCHES_TOPIC, CHANNEL_GROUP
 from app.connection_manager import manager
 from app.database import SessionLocal
@@ -68,6 +69,9 @@ async def handle_batch(batch:dict):
         await manager.send_to_many(user_ids, envelope(batch, message))
 
 if __name__ == "__main__":
+    logs.setup("channel-fanout")
     tracing.start("channel-fanout")
-    print("Channel fan-out worker started")
+    # Connecting takes about half a second. Do it now, or the first message has to wait for it
+    get_cassandra_session()
+    logs.log.info("Started")
     run_consumer(CHANNEL_GROUP, handle_batch, topic=CHANNEL_BATCHES_TOPIC, parse=parse_batch)

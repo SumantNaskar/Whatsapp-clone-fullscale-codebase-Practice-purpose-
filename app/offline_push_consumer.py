@@ -17,6 +17,7 @@ from app.connection_manager import manager
 from app.database import SessionLocal
 from app.events import sent_since
 from app.kafka_consumer import consume, run_consumers
+from app.logs import fields, log, setup
 from app.models import Chat, ChatMember, PushToken, UserProfile
 from app.push_notification import get_provider, use_fake_providers
 
@@ -35,7 +36,7 @@ async def notify_offline(db:Session, user_ids:list, title:str, body:str, data:di
                 await result
         except Exception as e:
             # One bad token mustn't cost everyone after it their notification
-            print(f"Push to user {token.user_id} failed: {e!r}")
+            log.warning("Push failed", extra=fields(user_id=token.user_id, reason=repr(e)))
 
 async def handle_event(event:dict):
     if event["kind"] != "MESSAGE":
@@ -57,8 +58,9 @@ async def handle_batch(batch:dict):
                              "New post", {"chat_id": chat_id})
 
 if __name__ == "__main__":
+    setup("offline-push")
     tracing.start("offline-push")
-    print("Offline push consumer started")
+    log.info("Started")
     if PUSH_PROVIDER == "fake":
         use_fake_providers()
     run_consumers(

@@ -135,7 +135,8 @@ async def push_notifications():
             return compose("logs", "offline-push", "--since", "2m")
         check("an offline one gets a push", await wait_until(lambda: tokens[offline][-6:] in log(), 20))
         line = next(line for line in log().splitlines() if tokens[offline][-6:] in line)
-        check(f"which would have been: {line.split('PUSH (fake) ')[1]}", title in line)
+        push = json.loads(line.split("| ", 1)[1])
+        check(f"which would have been: {push['title']!r}, {push['body']!r} to {push['to']}", push["title"] == title)
         check("the connected one gets no push", tokens[online][-6:] not in log())
 
 @feature
@@ -596,6 +597,29 @@ async def tracing():
           ["gateway-a", "gateway-a", "relay", "fanout", "gateway-b"] and path[0].endswith("receive MESSAGE"))
     check("it also has the push consumer and Cassandra", {("offline-push", "offline-fan-out-consumer-group"),
           ("relay", "store in Cassandra")} <= {span[:2] for span in spans})
+
+@feature
+async def json_logs():
+    alice, bob = await new_people("alice", "bob")
+    chat = await new_chat(alice, bob)
+    text = unique("private words")
+    async with alice, bob:
+        sent = await alice.say(chat, text)
+        await bob.got("MESSAGE", message_id=sent["msg_id"])
+    [[traceparent]] = sql(f"SELECT traceparent FROM outbox_events WHERE message_id = '{sent['msg_id']}'")
+    trace_id, services = traceparent.split("-")[1], ["gateway-a", "gateway-b", "relay", "fanout", "channel-fanout", "offline-push", "monitor"]
+    def read_logs():
+        return compose("logs", "--no-log-prefix", "--since", "1m", *services)
+    await wait_until(lambda: read_logs().count(trace_id) >= 5, 10)
+    lines = read_logs().splitlines()
+    ours = sorted((line["time"], line["service"], line["message"]) for line in map(json.loads, lines) if line.get("trace_id") == trace_id)
+    for _, service, message in ours:
+        print(f"        {service}: {message}")
+    check(f"all {len(lines)} lines of the last minute are JSON", True)   # or json.loads would have raised
+    check("the trace id leads to a line in every process it passed", {(service, message) for _, service, message in ours} >= {
+        ("gateway-a", "Accepted"), ("relay", "Event stored"), ("fanout", "Event handled"),
+        ("offline-push", "Event handled"), ("gateway-b", "Delivered")})
+    check("what Alice wrote is in none of them", text not in "".join(lines))
 
 # ---------------------------------------------------------------------------------------------------
 

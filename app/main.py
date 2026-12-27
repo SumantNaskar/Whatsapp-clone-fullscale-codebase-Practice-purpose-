@@ -4,6 +4,7 @@ from fastapi import FastAPI, Response
 from app import metrics, tracing
 from app.config import GATEWAY_ID
 from app.database import init_db
+from app.logs import log, setup
 from app.groups import router as groups_router
 from app.logins import router as logins_router
 from app.profiles import router as profiles_router
@@ -14,10 +15,11 @@ from app.cassandra_db import get_cassandra_session
 
 def _log_listener_failure(task):
     if not task.cancelled() and task.exception():
-        print("Pubsub listener stopped: "+repr(task.exception()))
+        log.critical("Pubsub listener stopped", exc_info=task.exception())
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    setup(GATEWAY_ID)
     tracing.start(GATEWAY_ID)
     # Both calls block while they retry, so keep them off the event loop
     await asyncio.to_thread(init_db)

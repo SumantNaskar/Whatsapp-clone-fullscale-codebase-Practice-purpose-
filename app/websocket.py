@@ -17,6 +17,7 @@ from app.blocking import may_not_send, who_blocked
 from app.connection_manager import manager
 from app.cassandra_db import get_message
 from app.events import utc_iso
+from app.logs import fields, log
 from app.outbox import enqueue, enqueue_message, find_waiting_message
 from app.rate_limit import take
 from app.receipts import record_receipt
@@ -217,6 +218,7 @@ async def handle_change(user_id:int, websocket:WebSocket, envelope):
     await acknowledge(websocket, envelope, result)
 
 async def acknowledge(websocket:WebSocket, envelope, result:dict):
+    log.info("Accepted", extra=fields(event_id=result["message_id"], kind=envelope.type, chat_id=envelope.chat_id))
     # Only sent once it's committed. No ACK means the client should send it again
     await websocket.send_json({
         "type": "ACK",

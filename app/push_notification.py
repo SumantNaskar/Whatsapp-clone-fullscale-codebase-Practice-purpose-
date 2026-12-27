@@ -1,6 +1,7 @@
-import json
 import os
 from abc import ABC, abstractmethod
+
+from app.logs import fields, log
 
 APNS_KEY_PATH = os.getenv("APNS_KEY_PATH")
 APNS_KEY_ID = os.getenv("APNS_KEY_ID")
@@ -57,7 +58,7 @@ class FakeProvider(PushProvider):
     """Logs what would have been sent. For running the system without Apple or Google accounts."""
     def send(self, device_token:str, title:str, body:str, data:dict):
         # A push token lets anyone who has it notify that phone, so even a fake one isn't logged whole
-        print("PUSH (fake) "+json.dumps({"to": "..."+device_token[-6:], "title": title, "body": body, "data": data}))
+        log.info("PUSH (fake)", extra=fields(to="..."+device_token[-6:], title=title, body=body, data=data))
 
 class Providers:
     _registry = {"ios": APNsProvider,

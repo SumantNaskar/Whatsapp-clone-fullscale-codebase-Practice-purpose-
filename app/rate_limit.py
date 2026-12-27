@@ -11,6 +11,7 @@ from redis.exceptions import RedisError
 
 from app.config import SEND_BURST, SEND_RATE
 from app.connection_manager import redis_client
+from app.logs import fields, log
 
 # Nothing refills a bucket in the background. The script works out how much time has passed since the last
 # visit. It uses Redis's own clock, because the gateways' clocks differ
@@ -43,5 +44,5 @@ async def take(user_id:int, cost:int=1):
         return await redis_client.eval(TOKEN_BUCKET, 1, f"bucket:{user_id}", SEND_RATE, SEND_BURST, cost)
     except RedisError as e:
         # The limit protects the system from too much work. It shouldn't be what stops people from chatting
-        print("Rate limit skipped, Redis failed: "+repr(e))
+        log.warning("Rate limit skipped, Redis failed", extra=fields(reason=repr(e)))
         return 0

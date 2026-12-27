@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 import pytest
-from app import models, offline_push_consumer, push_notification
+from app import logs, models, offline_push_consumer, push_notification
 from tests.conftest import headers
 
 @pytest.fixture
@@ -53,10 +53,12 @@ def test_one_bad_token_does_not_stop_the_rest(client, sessions, pushed):
     client.portal.call(offline_push_consumer.handle_event, event)
     assert [token for token, _ in pushed] == ["eves"]
 
-def test_fake_provider_logs_but_hides_the_token(monkeypatch, capsys):
+def test_fake_provider_logs_but_hides_the_token(monkeypatch, caplog):
+    caplog.handler.setFormatter(logs.JsonFormatter("offline-push"))
+    caplog.set_level("INFO", logger="app")
     monkeypatch.setattr(push_notification.Providers, "_registry", {})
     monkeypatch.setattr(push_notification.Providers, "_instance", {})
     push_notification.use_fake_providers()
     push_notification.get_provider("ios").send("secret-token-123456", "Title", "Body", {"chat_id": 1})
-    out = capsys.readouterr().out
+    out = caplog.text
     assert "123456" in out and "Title" in out and "secret" not in out

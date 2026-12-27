@@ -18,6 +18,7 @@ from app import metrics
 from app.config import CONSUMER_GROUPS, KAFKA_BOOTSTRAP_SERVERS
 from app.database import SessionLocal
 from app.events import utc
+from app.logs import fields, log, setup
 from app.models import OutboxEvent
 
 TIMEOUT_SECONDS = 4   # less than Prometheus waits, so one silent store doesn't hide the other's numbers
@@ -59,18 +60,19 @@ class Monitor:
             yield GaugeMetricFamily("whatsapp_outbox_waiting", "Events not yet published", waiting)
             yield GaugeMetricFamily("whatsapp_outbox_oldest_seconds", "Age of the oldest unpublished event", age)
         except Exception as e:
-            print("Can't measure the outbox: "+repr(e))
+            log.warning("Can't measure the outbox", extra=fields(reason=repr(e)))
         try:
             family = GaugeMetricFamily("whatsapp_consumer_lag", "Events a consumer group hasn't finished", labels=["group"])
             for group, behind in consumer_lag(self.admin).items():
                 family.add_metric([group], behind)
             yield family
         except Exception as e:
-            print("Can't measure consumer lag: "+repr(e))
+            log.warning("Can't measure consumer lag", extra=fields(reason=repr(e)))
 
 if __name__ == "__main__":
+    setup("monitor")
     REGISTRY.register(Monitor(AdminClient({"bootstrap.servers": KAFKA_BOOTSTRAP_SERVERS})))
     metrics.serve()
-    print("Monitor started")
+    log.info("Started")
     while True:
         time.sleep(3600)

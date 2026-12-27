@@ -8,6 +8,7 @@ from confluent_kafka import Consumer
 from app import metrics, tracing
 from app.config import KAFKA_BOOTSTRAP_SERVERS, MESSAGE_EVENTS_TOPIC
 from app.connection_manager import redis_client
+from app.logs import fields, log
 
 MAX_ATTEMPTS = 5
 PROCESSED_TTL_SECONDS = 7*24*60*60
@@ -36,7 +37,7 @@ async def process_message(group_id:str, raw, handle_event, parse=parse_event, tr
         event = parse(raw)
     except (ValueError, KeyError, TypeError) as e:
         # Retrying can't fix a malformed message, and it would block the partition
-        print("Skipping malformed event: "+repr(e))
+        log.error("Skipping malformed event", extra=fields(group=group_id, reason=repr(e), trace_id=tracing.id_of(traceparent)))
         return
 
     processed_key = f"processed:{group_id}:{event['event_id']}"
@@ -47,12 +48,15 @@ async def process_message(group_id:str, raw, handle_event, parse=parse_event, tr
             with (tracing.resume(traceparent, group_id, event_id=event["event_id"], attempt=attempt+1),
                   metrics.handled.labels(group_id).time()):
                 await handle_event(event)
+                log.info("Event handled", extra=fields(group=group_id, event_id=event["event_id"], kind=event["kind"]))
             # Marked after the work: a crash in between repeats the event, but never loses it
             await redis_client.set(processed_key, 1, ex=PROCESSED_TTL_SECONDS)
             return
-        except Exception as e:
+        except Exception:
             metrics.failures.labels(group_id).inc()
-            print(f"Event {event['event_id']} failed ({attempt+1}): "+repr(e))
+            # The span has ended, so name the trace here
+            log.warning("Event failed", exc_info=True, extra=fields(
+                group=group_id, event_id=event["event_id"], attempt=attempt+1, trace_id=tracing.id_of(traceparent)))
             if attempt == MAX_ATTEMPTS - 1:
                 raise
             await asyncio.sleep(2**attempt)
@@ -74,7 +78,7 @@ async def consume(group_id:str, handle_event, topic:str=None, parse=parse_event)
                 await asyncio.sleep(0.05)
                 continue
             if msg.error():
-                print("error", msg.error())
+                log.warning("Kafka error", extra=fields(group=group_id, reason=str(msg.error())))
                 continue
 
             await process_message(group_id, msg.value(), handle_event, parse, _traceparent(msg))

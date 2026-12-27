@@ -17,6 +17,7 @@ import redis.asyncio as redis
 from fastapi import WebSocket
 from app import metrics, tracing
 from app.config import REDIS_HOST, REDIS_PORT, GATEWAY_ID
+from app.logs import fields, log
 
 # The default pool raises an error when all its connections are busy. In a rush that drops sockets,
 # and their cleanup needs Redis too, which makes the rush worse. This one makes callers wait instead.
@@ -65,13 +66,18 @@ class ConnectionManager:
     async def _on_chat_payload(self, payload:dict):
         # Fields added later, like this one, may be missing while old and new versions run side by side
         with tracing.resume(payload.get("traceparent"), "deliver"):
-            await self._deliver_local(payload["user_id"], payload["device_id"], payload["envelope"])
+            envelope = payload["envelope"]
+            written = await self._deliver_local(payload["user_id"], payload["device_id"], envelope)
+            if "event_id" in envelope:   # not for typing notices and receipts
+                log.info("Delivered" if written else "Socket was gone", extra=fields(
+                    event_id=envelope["event_id"], user_id=payload["user_id"], device_id=payload["device_id"]))
 
     async def _on_bulk_payload(self, payload:dict):
         targets = payload["targets"]
         # One span for the whole batch. One per reader would make a trace of 50,000 spans
         with tracing.resume(payload.get("traceparent"), "deliver batch", sockets=len(targets)):
             await self._deliver_many(targets, payload["envelope"])
+            log.info("Delivered a batch", extra=fields(event_id=payload["envelope"].get("event_id"), sockets=len(targets)))
 
     async def _deliver_many(self, targets:list, envelope:dict):
         for start in range(0, len(targets), BULK_CHUNK):
@@ -93,7 +99,7 @@ class ConnectionManager:
                         await handle_payload(json.loads(message["data"]))
             except redis.RedisError as e:
                 # Without this, one Redis restart would leave the gateway deaf until redeployed
-                print("Pubsub listener lost Redis, reconnecting: "+repr(e))
+                log.warning("Pubsub listener lost Redis, reconnecting", extra=fields(channel=channel, reason=repr(e)))
                 await asyncio.sleep(1)
 
     async def connect(self, user_id:int, device_id:str, websocket:WebSocket, session_id):

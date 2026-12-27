@@ -4,6 +4,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
 from app.config import DATABASE_URL
+from app.logs import fields, log
 from app.migrations import migrate
 
 MAX_CONNECTIONS = 15
@@ -29,7 +30,7 @@ def init_db():
                     migrate(connection)
             return
         except OperationalError as e:
-            print(f"Postgres not ready yet ({attempt+1}): "+str(e))
+            log.warning("Postgres not ready yet", extra=fields(attempt=attempt+1, reason=str(e)))
             last_error = e
             time.sleep(5)
 

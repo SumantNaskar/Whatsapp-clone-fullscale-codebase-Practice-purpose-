@@ -1,8 +1,9 @@
 """Publishes message events for the outbox relay, and batches of channel subscribers."""
 import json
-from confluent_kafka import Producer
+from confluent_kafka import KafkaException, Producer
 from app import tracing
 from app.config import CHANNEL_BATCHES_TOPIC, KAFKA_BOOTSTRAP_SERVERS, MESSAGE_EVENTS_TOPIC
+from app.logs import fields, log
 
 FLUSH_TIMEOUT_SECONDS = 10
 FIELDS = ("chat_id", "message_id", "sender_id", "sent_at", "kind", "payload")
@@ -20,17 +21,25 @@ def get_producer():
         })
     return _producer
 
+def connect_producer():
+    """The producer connects in the background when it's created. This waits until it knows the topic."""
+    try:
+        get_producer().list_topics(MESSAGE_EVENTS_TOPIC, timeout=FLUSH_TIMEOUT_SECONDS)
+    except KafkaException as e:
+        log.warning("Kafka not ready yet", extra=fields(reason=str(e)))  # The relay's own retries take it from here
+
 def _publish(topic:str, messages:list):
     """Publish (id, key, value, traceparent) tuples and return the ids that Kafka confirmed."""
     producer = get_producer()
     delivered = set()
 
     for item_id, key, value, traceparent in messages:
-        def on_delivery(err, msg, item_id=item_id):
+        def on_delivery(err, msg, item_id=item_id, traceparent=traceparent):
             if err is None:
                 delivered.add(item_id)
             else:
-                print(f"Kafka publish failed for {item_id}: {err}")
+                log.warning("Kafka publish failed", extra=fields(
+                    topic=topic, id=item_id, reason=str(err), trace_id=tracing.id_of(traceparent)))
         producer.produce(topic, key=key, value=json.dumps(value), on_delivery=on_delivery,
                          headers={"traceparent": traceparent} if traceparent else None)
 

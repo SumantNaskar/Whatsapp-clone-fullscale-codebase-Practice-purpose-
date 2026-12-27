@@ -13,6 +13,8 @@ when nothing uses it any more.
 """
 from sqlalchemy import text
 
+from app.logs import fields, log
+
 MIGRATIONS = [
     ("roles in chats", [
         "ALTER TABLE chat_members ADD COLUMN IF NOT EXISTS role VARCHAR(10) NOT NULL DEFAULT 'member'",
@@ -56,4 +58,4 @@ def migrate(connection):
         for statement in statements:
             connection.execute(text(statement))
         connection.execute(text("INSERT INTO schema_migrations (name) VALUES (:name)"), {"name": name})
-        print("Migrated: "+name)
+        log.info("Migrated", extra=fields(step=name))

@@ -19,10 +19,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import metrics, tracing
-from app.cassandra_db import append_to_log, delete_message, edit_message, get_message, insert_message, set_reaction
+from app.cassandra_db import append_to_log, delete_message, edit_message, get_cassandra_session, get_message, insert_message, set_reaction
 from app.database import SessionLocal
 from app.events import about
-from app.kafka_producer import publish_messages
+from app.kafka_producer import connect_producer, publish_messages
+from app.logs import fields, log, setup
 from app.models import OutboxEvent
 
 BATCH_SIZE = 100
@@ -136,6 +137,7 @@ def relay_batch(db:Session):
             event.trace = tracing.current()  # for the Kafka header. Not a column, so it isn't saved
             with tracing.step("store in Cassandra"):
                 store(event)
+            log.info("Event stored", extra=fields(event_id=event.message_id, kind=event.kind, chat_id=event.chat_id))
             if event.kind == "DELETE":
                 forget_content(db, event)
 
@@ -154,7 +156,7 @@ def purge_published(db:Session):
     db.commit()
 
 def run():
-    print("Outbox relay started")
+    log.info("Started")
     backoff = 1
     next_purge = 0
     while True:
@@ -167,7 +169,7 @@ def run():
             if sent < waiting:
                 raise RuntimeError(f"Kafka accepted {sent} of {waiting} messages")
         except Exception as e:
-            print(f"Outbox relay failed, retrying in {backoff}s: "+repr(e))
+            log.warning("Relay failed, trying again", extra=fields(wait_seconds=backoff, reason=repr(e)))
             time.sleep(backoff)
             backoff = min(backoff*2, MAX_BACKOFF_SECONDS)
             continue
@@ -176,6 +178,10 @@ def run():
             time.sleep(POLL_SECONDS)
 
 if __name__ == "__main__":
+    setup("relay")
     metrics.serve()
     tracing.start("relay")
+    # Connecting takes about half a second each. Do it now, or the first message has to wait for it
+    get_cassandra_session()
+    connect_producer()
     run()

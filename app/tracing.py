@@ -50,6 +50,10 @@ def trace_id():
     context = trace.get_current_span().get_span_context()
     return trace.format_trace_id(context.trace_id) if context.is_valid else None
 
+def id_of(traceparent:str):
+    """The trace id in a traceparent, for logging about work whose span isn't open."""
+    return traceparent.split("-")[1] if traceparent else None
+
 def begin(name:str, **attributes):
     """A new trace, for something a user did. Use it as "with begin(...):"."""
     # An empty context, so it never becomes part of a trace that happens to be going on
