@@ -4,6 +4,7 @@ import os
 os.environ["SECRET_KEY"] = "test-key"
 
 import time
+from contextlib import contextmanager
 from unittest.mock import patch
 from uuid import UUID
 
@@ -90,5 +91,10 @@ def token(user_id):
 def headers(user_id):
     return {"Authorization": "Bearer "+token(user_id)}
 
-def ws_url(user_id, device_id="phone"):
-    return f"/ws?token={token(user_id)}&device_id={device_id}"
+@contextmanager
+def connect(client, user_id, device_id="phone"):
+    """A socket that has logged in."""
+    with client.websocket_connect("/ws") as socket:
+        socket.send_json({"type": "AUTH", "token": token(user_id), "device_id": device_id})
+        assert socket.receive_json() == {"type": "READY"}
+        yield socket

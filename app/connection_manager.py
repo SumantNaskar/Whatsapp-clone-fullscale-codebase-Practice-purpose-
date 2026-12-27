@@ -89,17 +89,16 @@ class ConnectionManager:
                 await asyncio.sleep(1)
 
     async def connect(self, user_id:int, device_id:str, websocket:WebSocket, session_id):
-        # Register first, accept second. Once accepted, the client loads its history and trusts the
-        # socket for everything after that. If messages were still being routed to its old gateway,
+        # Register first, say READY second. After READY the client loads its history and trusts the
+        # socket for everything newer. If messages were still being routed to its old gateway,
         # one could arrive after the history was read and before the switch, and nobody would notice.
-        # If the client gives up in between, this registration expires like any other.
+        key = (user_id, device_id)
+        replaced = self.local_connection.get(key)
+        self.local_connection[key] = websocket
+        self.sessions[key] = str(session_id)
         await redis_client.set(_registry_key(user_id, device_id), GATEWAY_ID, ex=REGISTRY_TTL_SECONDS)
         await redis_client.sadd("devices:"+str(user_id), device_id)
-
-        await websocket.accept()
-        replaced = self.local_connection.get((user_id, device_id))
-        self.local_connection[(user_id, device_id)] = websocket
-        self.sessions[(user_id, device_id)] = str(session_id)
+        await websocket.send_json({"type": "READY"})
 
         if replaced is not None:
             try:

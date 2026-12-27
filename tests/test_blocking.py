@@ -2,7 +2,7 @@
 import asyncio
 import pytest
 from app import channel_fanout, kafka_fanout_consumer, models, offline_push_consumer, outbox
-from tests.conftest import headers, ws_url
+from tests.conftest import connect, headers
 from tests.test_changes import relay, say
 from tests.test_history import ago, ask, send
 
@@ -28,7 +28,7 @@ def delivered(monkeypatch):
     return sent
 
 def test_neither_side_can_send_in_a_direct_chat(client, sessions, cassandra):
-    with client.websocket_connect(ws_url(1)) as alice, client.websocket_connect(ws_url(2)) as bob:
+    with connect(client, 1) as alice, connect(client, 2) as bob:
         ack = say(bob, type="MESSAGE", content="hi")
         relay(sessions)
         ref = {"msg_id": ack["msg_id"], "sent_at": ack["sent_at"]}
@@ -60,14 +60,14 @@ def test_in_a_group_only_the_blockers_view_changes(client, sessions, cassandra, 
     def history(user_id):
         return [m["content"] for m in client.get(f"/chats/{group}/messages", headers=headers(user_id)).json()]
     assert (history(1), history(3)) == (["before", None], ["before", "after"])
-    with client.websocket_connect(ws_url(1)) as alice:
+    with connect(client, 1) as alice:
         missed, _ = ask(alice, {str(group): ago(minutes=1)})
     assert [e["content"] for e in missed if e["type"] == "MESSAGE"] == ["before"]
 
 def test_an_old_message_cannot_be_edited_into_a_new_one(client, sessions, cassandra, group, delivered):
     send(sessions, "harmless", chat_id=group, sender_id=2)
     block(client, 1, 2)
-    with client.websocket_connect(ws_url(2)) as bob:
+    with connect(client, 2) as bob:
         (event,) = events(sessions)
         ref = {"msg_id": str(event["message_id"]), "sent_at": event["sent_at"].isoformat()+"Z"}
         assert say(bob, type="EDIT", chat_id=group, content="abuse", **ref)["type"] == "ACK"
@@ -115,8 +115,8 @@ def test_no_push_and_no_channel_post(client, sessions, cassandra, group, monkeyp
 
 def test_typing_presence_and_being_added(client, group):
     block(client, 1, 2)
-    with client.websocket_connect(ws_url(1)) as alice, client.websocket_connect(ws_url(3)) as eve, \
-         client.websocket_connect(ws_url(2)) as bob:
+    with connect(client, 1) as alice, connect(client, 3) as eve, \
+         connect(client, 2) as bob:
         for chat_id in (group, 1):
             bob.send_json({"type": "TYPING", "chat_id": chat_id})
         assert eve.receive_json()["type"] == "TYPING"

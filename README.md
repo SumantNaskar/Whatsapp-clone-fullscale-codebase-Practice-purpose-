@@ -98,6 +98,8 @@ The consumers may print `UNKNOWN_TOPIC_OR_PART` until the first message is sent.
 ## Results
 
 Measured on 27 December 2026 with every container on one desktop (Ryzen 5 5600X, 8 GB for Docker).
+They show the system before the twelve features in [FEATURES.md](FEATURES.md), except where noted.
+[What the features cost](#what-the-features-cost) has the numbers since then.
 Compare the numbers with each other, not with a real deployment. Each table comes from a script you
 can run yourself while the system is up. Your numbers will differ, and repeats vary, most of all in
 the slowest few percent.
@@ -105,14 +107,14 @@ the slowest few percent.
 ### Crashing the outbox relay
 
 `python -m scripts.crash_test` kills the relay with no chance to clean up. An accepted message is
-one the sender got an ACK for.
+one the sender got an ACK for. Measured again with all features, on 28 December.
 
 | The relay dies | Accepted | In Cassandra | Kafka events | Received | Shown twice | Lost |
 |---|---|---|---|---|---|---|
 | Before writing to Cassandra | 20 | 20 | 20 | 20 | 0 | **0** |
 | Between Cassandra and Kafka | 20 | 20 | 20 | 20 | 0 | **0** |
 | After Kafka, before recording it | 20 | 20 | 40 | 20 | 0 | **0** |
-| At 5 random moments, while 10 people send 50 messages a second | 989 | 989 | 989 | 989 | 0 | **0** |
+| At 5 random moments, while 10 people send 50 messages a second | 993 | 993 | 993 | 993 | 0 | **0** |
 
 In the third row the relay forgot that it had published, so it published all 20 again. The consumer
 recognised the repeats and dropped them. The random kills never hit that short gap, which is why the
@@ -200,6 +202,27 @@ ordinary group chat (`--subscribers 5000 --posts 2`, then add `--as-group`):
 | A group chat | 2.87 to 2.98 s | **1676 to 1708 ms** | **2697 to 2795 ms** | 2977 ms |
 
 The group post is delivered in one go, so every chat behind it waits until it's done.
+
+### What the features cost
+
+Measured on 28 December 2026, after all twelve. The old version was run again on the same day and the same database,
+so the comparison is fair. One fan-out consumer each:
+
+| Version | Sent per second | Delivered per second | ACK, median | Delivery, median | Delivery, 95% | Lost |
+|---|---|---|---|---|---|---|
+| Before | 200 | 197 | 8 ms | 183 ms | 697 ms | **0** |
+| Before | 300 | **253** | 10 ms | 1094 ms | 1933 ms | **0** |
+| All features, 3 runs | 200 | 190 to 196 | 10 to 11 ms | 254 to 680 ms | 374 to 865 ms | **0** |
+| All features, 2 runs | 300 | **196 to 197** | 517 to 542 ms | 3819 to 3878 ms | 5154 to 5224 ms | **0** |
+
+- **The limit fell by about a fifth**, from 253 to 197 messages a second. Each message now also gets a rate limit check, two lookups of
+  blocks, and an entry in the chat's log. Measured alone, the log entry takes 0.6 ms and the lookup in the fan-out 0.4 ms.
+- **At 25 to 100 messages a second the difference is small**: 114 to 149 ms from sender to reader, instead of 104 to 119.
+- **Losing a gateway takes longer to recover from.** In two runs the last user was back after 3.1 and 3.6 seconds, and the slowest message took
+  6.5 and 7.3 seconds, twice as long as before. Still nothing was lost.
+- **50,000 subscribers** all got each of three posts within 4.3 seconds, the same as before.
+
+The next step would be to combine the queries for members and blocks into one, or to run more fan-out consumers.
 
 ## Settings
 

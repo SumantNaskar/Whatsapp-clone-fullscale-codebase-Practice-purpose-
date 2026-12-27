@@ -2,7 +2,7 @@
 import pytest
 from starlette.websockets import WebSocketDisconnect
 from app import models, websocket
-from tests.conftest import headers, session_of, ws_url
+from tests.conftest import connect, headers, session_of
 
 ALICE = {"username": "alice", "password": "password1"}
 
@@ -76,14 +76,14 @@ def closed_with(socket):
     return closed.value.code
 
 def test_an_open_socket_is_closed(client, redis):
-    with client.websocket_connect(ws_url(1)) as alice, client.websocket_connect(ws_url(2)) as bob:
+    with connect(client, 1) as alice, connect(client, 2) as bob:
         client.post("/auth/logout", headers=headers(1))
         assert closed_with(alice) == 4001
         assert not redis.keys("conn:1:*")
         bob.send_json({"type": "PING"})
         assert bob.receive_json()["type"] == "PONG"
     with pytest.raises(WebSocketDisconnect):
-        with client.websocket_connect(ws_url(1)):
+        with connect(client, 1):
             pass
 
 def test_logging_out_while_the_socket_is_being_opened(client, sessions, monkeypatch):
@@ -96,12 +96,12 @@ def test_logging_out_while_the_socket_is_being_opened(client, sessions, monkeypa
             db.commit()
         return login
     monkeypatch.setattr(websocket, "authenticate", then_logged_out)
-    with client.websocket_connect(ws_url(1)) as alice:
+    with connect(client, 1) as alice:
         assert closed_with(alice) == 4001
 
 def test_a_lost_notice_is_made_good(client, sessions, monkeypatch):
     monkeypatch.setattr(websocket, "SESSION_RECHECK_SECONDS", 0)
-    with client.websocket_connect(ws_url(1)) as alice:
+    with connect(client, 1) as alice:
         with sessions() as db:
             db.query(models.LoginSession).filter_by(id=session_of(1)).update({"revoked_at": models.func.now()})
             db.commit()

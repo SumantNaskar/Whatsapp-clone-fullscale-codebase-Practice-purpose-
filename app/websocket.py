@@ -6,7 +6,7 @@ life of the socket would use up the connection pool after a handful of users.
 """
 import asyncio
 import time
-from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Query
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
 from app.database import SessionLocal
@@ -19,11 +19,13 @@ from app.events import utc_iso
 from app.outbox import enqueue, enqueue_message, find_waiting_message
 from app.rate_limit import take
 from app.receipts import record_receipt
-from app.schemas import ClientEnvelope, DeleteIn, EditIn, MessageIn, PingIn, ReactionIn, ReceiptIn, SyncIn, TypingIn
+from app.schemas import ClientEnvelope, DeleteIn, EditIn, FirstEnvelope, MessageIn, PingIn, ReactionIn, ReceiptIn, SyncIn, TypingIn
 from app.sync import catch_up
 
 router = APIRouter()
 
+# How long a new connection may stay silent before it says who it is
+AUTH_SECONDS = 10
 # Catching up reads the log of every chat, so it counts as several messages
 SYNC_COST = 5
 # How long a socket can outlive its login if Redis loses the notice. PINGs keep the loop turning
@@ -75,14 +77,44 @@ def save_change(user_id:int, envelope, message):
         return enqueue(db, envelope.chat_id, user_id, envelope.type, payload,
                        content=getattr(envelope, "content", ""), client_msg_id=envelope.client_msg_id)
 
-@router.websocket("/ws")
-async def websocket_endpoint(websocket:WebSocket, token:str=Query(...), device_id:str=Query(..., max_length=64)):
+async def receive_envelope(websocket:WebSocket, model):
+    """The next message, or None if it isn't valid. Only a closed connection raises."""
+    message = await websocket.receive()
+    if message["type"] == "websocket.disconnect":
+        raise WebSocketDisconnect(message.get("code", 1005))
     try:
-        user_id, session_id = await asyncio.to_thread(authenticate, token)
-    except HTTPException:
+        return model.validate_json(message.get("text") or "")  # a binary message has no text
+    except ValidationError:
+        return None
+
+async def log_in(websocket:WebSocket):
+    """The first message must be AUTH. Returns (user_id, session_id, device_id), or None.
+
+    The token isn't in the URL because URLs get written down: in server and proxy logs, in monitoring,
+    in browser histories. The price is that strangers now get a connection before we know who they are,
+    so they don't get it for long."""
+    try:
+        async with asyncio.timeout(AUTH_SECONDS):
+            envelope = await receive_envelope(websocket, FirstEnvelope)
+        if envelope is None:
+            return None
+        return *await asyncio.to_thread(authenticate, envelope.token), envelope.device_id
+    except (TimeoutError, HTTPException):
+        return None
+
+@router.websocket("/ws")
+async def websocket_endpoint(websocket:WebSocket):
+    await websocket.accept()
+    try:
+        login = await log_in(websocket)
+    except WebSocketDisconnect:
+        return
+    if login is None:
+        # One answer for every reason, so it doesn't help anybody who is guessing
         await websocket.close(4001)
         return
 
+    user_id, session_id, device_id = login
     try:
         await manager.connect(user_id, device_id, websocket, session_id)
         # Ending a session tells every gateway to close its sockets. A logout between the check above and the
@@ -95,10 +127,8 @@ async def websocket_endpoint(websocket:WebSocket, token:str=Query(...), device_i
                     await websocket.close(4001)
                     return
                 recheck_at = time.monotonic() + SESSION_RECHECK_SECONDS
-            raw = await websocket.receive_text()
-            try:
-                envelope = ClientEnvelope.validate_json(raw)
-            except ValidationError:
+            envelope = await receive_envelope(websocket, ClientEnvelope)
+            if envelope is None:
                 await send_error(websocket, "Malformed envelope")
                 continue
             await handle_envelope(user_id, device_id, websocket, envelope)

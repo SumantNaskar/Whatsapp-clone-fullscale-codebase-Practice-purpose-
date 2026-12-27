@@ -73,3 +73,6 @@
 [x] websocket.py: one account could send without limit and slow everybody down. Now a token bucket per person. Fairness and overload protection.
 [x] auth.py: logging out was impossible. A stolen token worked until it expired, and an open socket for as long as it stayed open. Stateless and stateful trust.
 [x] offline_push_consumer.py: a phone kept getting notifications for an account that was no longer logged in on it. Lifetimes that belong together.
+[x] websocket.py: the login token was in the WebSocket URL, where logs and browser histories keep it. nginx's error log was almost switched off to hide it. Now it's the first message. Keeping secrets out of logs.
+[x] websocket.py: one binary message broke the connection with an unhandled error. Now it gets the same answer as any malformed message. Validation at the boundary.
+[x] docker-compose.yml: one message could be up to 16 MB, Uvicorn's default. Now 1 MB, which matters more since strangers can send one. Attack surface.

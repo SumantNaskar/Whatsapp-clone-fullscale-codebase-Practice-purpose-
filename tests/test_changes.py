@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid1
 import pytest
 from app import cassandra_db, events, kafka_fanout_consumer, models, outbox
-from tests.conftest import headers, ws_url
+from tests.conftest import connect, headers
 from tests.test_history import ago, ask
 
 def relay(sessions):
@@ -20,7 +20,7 @@ def history(client):
 
 @pytest.fixture
 def alice(client):
-    with client.websocket_connect(ws_url(1)) as socket:
+    with connect(client, 1) as socket:
         yield socket
 
 @pytest.fixture
@@ -48,7 +48,7 @@ def test_nothing_keeps_a_copy_of_deleted_content(client, alice, sessions, cassan
     assert "secret" not in repr(cassandra.tables)
 
 def test_only_the_sender_may_change_a_message(client, message):
-    with client.websocket_connect(ws_url(2)) as bob, client.websocket_connect(ws_url(3)) as eve:
+    with connect(client, 2) as bob, connect(client, 3) as eve:
         assert say(bob, type="DELETE", client_msg_id="d", **message) == {
             "type": "ERROR", "detail": "You can only change your own messages", "client_msg_id": "d"}
         assert say(eve, type="DELETE", **message)["detail"] == "Not a member of this chat"
@@ -113,6 +113,6 @@ def test_an_old_message_edited_today_is_caught_up(client, sessions, cassandra):
     with sessions() as db:
         outbox.enqueue(db, 1, 1, "EDIT", {"msg_id": str(message_id), "msg_sent_at": events.utc_iso(week_ago)}, content="new text")
     relay(sessions)
-    with client.websocket_connect(ws_url(2)) as bob:
+    with connect(client, 2) as bob:
         (update,), _ = ask(bob, {"1": ago(minutes=1)})
     assert (update["type"], update["content"]) == ("MESSAGE_UPDATED", "new text")

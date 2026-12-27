@@ -9,7 +9,7 @@ import pytest
 from confluent_kafka import Consumer, Producer, TopicPartition
 from app import cassandra_db, config, kafka_consumer, kafka_fanout_consumer, models, offline_push_consumer, outbox
 from app.connection_manager import ConnectionManager
-from tests.conftest import wait_for, ws_url
+from tests.conftest import connect, wait_for
 
 def raw_event(message_id=None):
     return json.dumps({"chat_id": "1", "sender_id": "1", "message_id": str(message_id or uuid.uuid4()),
@@ -107,8 +107,8 @@ def test_a_message_from_alice_to_bob(client, sessions, cassandra, redis, monkeyp
             return outbox.relay_batch(db)
 
     with running(client, kafka_fanout_consumer.handle_event, offline_push_consumer.handle_event):
-        with client.websocket_connect(ws_url(1)) as alice:
-            with client.websocket_connect(ws_url(2)) as bob:
+        with connect(client, 1) as alice:
+            with connect(client, 2) as bob:
                 alice.send_json({"type": "MESSAGE", "chat_id": 1, "content": "hello", "client_msg_id": "m1"})
                 ack = alice.receive_json()
                 assert ack["type"] == "ACK" and relay() == (1, 1)

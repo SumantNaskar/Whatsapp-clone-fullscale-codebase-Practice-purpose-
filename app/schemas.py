@@ -75,6 +75,14 @@ class ProfileOut(BaseModel):
 
 # Everything a client may send over the WebSocket. The "type" field picks the model.
 
+class AuthIn(BaseModel):
+    """Must be the first message on a new connection. The answer is READY, or the connection closes with 4001."""
+    type: Literal["AUTH"]
+    token: str = Field(max_length=2000)
+    device_id: str = Field(min_length=1, max_length=64)
+
+FirstEnvelope = TypeAdapter(AuthIn)
+
 class PingIn(BaseModel):
     type: Literal["PING"]
 

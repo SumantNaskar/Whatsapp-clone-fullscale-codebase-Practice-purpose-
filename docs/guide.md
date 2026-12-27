@@ -251,13 +251,13 @@ know who Bob is, because Redis records where he ended up.
 server notices that the old one died. If the old connection's cleanup then deletes `conn:bob:phone`,
 Bob vanishes while connected. So `disconnect` first checks that the socket is still the current one.
 
-**Register, then accept.** Bob's gateway dies and he reconnects to another. His app loads the history,
-then trusts the socket for everything newer. So the new gateway must be in Redis *before* it accepts
+**Register, then say READY.** Bob's gateway dies and he reconnects to another. His app loads the history,
+then trusts the socket for everything newer. So the new gateway must be in Redis *before* it answers `READY` on
 the socket. The other way round, a message can be routed to the dead gateway just after Bob read the
 history, and he never finds out that he missed it.
 
 **See it run:** `test_reconnecting_replaces_the_old_socket` and
-`test_socket_is_registered_before_it_is_accepted` in `tests/test_gateway.py`
+`test_socket_is_registered_before_ready` in `tests/test_gateway.py`
 
 ### One post, 50,000 readers
 
@@ -537,19 +537,17 @@ Good next exercises, roughly easiest first:
 1. **Dead letters.** Malformed events are only logged. Send them to a second topic.
 2. **Observability.** `print` isn't enough. Measure the outbox's oldest unpublished row and the
    consumer lag, and pass one id through every step.
-3. **Tokens in URLs.** The WebSocket token is in the query string, where logs can record it. Send it
-   as the first message instead.
-4. **Schema changes.** `app/migrations.py` runs a list of steps in order. Replace it with Alembic, and find out
+3. **Schema changes.** `app/migrations.py` runs a list of steps in order. Replace it with Alembic, and find out
    what that adds.
-5. **Atomic cleanup.** `disconnect` reads a Redis key and then deletes it. Make that one step with a
+4. **Atomic cleanup.** `disconnect` reads a Redis key and then deletes it. Make that one step with a
    Lua script.
-6. **Big groups.** Channels are split into batches, but groups aren't. Could a group with 10,000
+5. **Big groups.** Channels are split into batches, but groups aren't. Could a group with 10,000
    members use the same worker? What would happen to the order of messages?
-7. **Real end-to-end encryption.** Connect `app/encryption.py` to the message flow. What can the push
+6. **Real end-to-end encryption.** Connect `app/encryption.py` to the message flow. What can the push
    notification say then?
-8. **More than one node.** Everything runs with a replication factor of 1. Try three Kafka brokers
+7. **More than one node.** Everything runs with a replication factor of 1. Try three Kafka brokers
     and stop one.
-9. **Garbage collector pauses.** A gateway with 25,000 sockets sometimes freezes for 2 seconds. Run
+8. **Garbage collector pauses.** A gateway with 25,000 sockets sometimes freezes for 2 seconds. Run
     four gateways instead of two and measure again.
 ## 14. Glossary
 

@@ -23,12 +23,13 @@ x-app: &app
 
 x-gateway: &gateway
   <<: *app
-  # Uvicorn logs WebSocket URLs, which contain login tokens, so only warnings are logged
+  # nginx already logs every request, so Uvicorn only logs warnings
+  # Anyone can connect and send one message before logging in, so messages are limited to 1 MB, not 16
   # Compression would cost memory on every socket, and chat messages are too short to gain from it
   # The app has its own PING, so Uvicorn's only needs to find sockets whose client has vanished
   command: >
     uvicorn app.main:app --host 0.0.0.0 --log-level warning
-    --ws-per-message-deflate false --ws-ping-interval 60 --ws-ping-timeout 60
+    --ws-max-size 1048576 --ws-per-message-deflate false --ws-ping-interval 60 --ws-ping-timeout 60
   healthcheck:
     test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://localhost:8000/health', timeout=3)"]
     interval: 5s

@@ -814,3 +814,78 @@ Leslie Lamport, *A New Solution of Dijkstra's Concurrent Programming Problem* (1
 look".
 
 ---
+
+## 12. The WebSocket token: URLs are not private
+
+**Problem.** Browsers can't set headers on a WebSocket, so the token went into the address: `/ws?token=eyJ...`. TLS encrypts that on the way,
+which makes it look safe. But an address is *meant* to be written down. Servers and proxies log it, monitoring collects the logs,
+browsers keep a history, and people paste it into bug reports. Whoever reads any of these can log in as you.
+
+Our own configuration showed the strain. nginx's error log was nearly switched off, because every error line would have contained a token.
+*A secret in the wrong place spreads its costs*: here we had given up error messages to protect it.
+
+**Definitions.** An *ambient* channel is one that records or forwards data as a side effect. The *attack surface* is everything that somebody
+who hasn't logged in can reach.
+
+**Design.** The connection opens without any credentials, and the first message must be the login:
+
+```mermaid
+sequenceDiagram
+    participant D as Device
+    participant G as Gateway
+    participant R as Redis
+    D->>G: connect to /ws
+    G-->>D: accepted, nothing promised
+    D->>G: AUTH, token and device_id
+    G->>G: check the signature and the session
+    G->>R: this device is here
+    G-->>D: READY
+    D->>G: SYNC, my positions
+```
+
+**Why it holds.** Claim: *nobody acts on the server before proving who they are*. In `websocket_endpoint`, `log_in` accepts exactly one message,
+and only of the type `AUTH`. Every path out of it either returns an identity or closes the connection, and `handle_envelope`, the only code
+that acts, comes after. The test for this sends five different first messages and checks that Redis and the outbox stay empty.
+
+**A moved promise.** Accepting used to mean "you are registered, and will miss nothing from here on". A client relied on that when it loaded its
+history. Now a connection is accepted *before* it is registered, so the promise needed a new carrier: `READY`. When you change a protocol, list what
+each message *guaranteed*, as well as what it contained. Guarantees are easily lost in moves like this.
+
+**What it costs.** Before, a stranger was turned away during the handshake. Now a stranger gets a real connection and a little memory. So the time to
+log in is limited to 10 seconds, and the size of any message to 1 MB instead of 16. Moving the secret made one attack surface smaller and
+another larger. Security changes usually do, and the second half is the one that gets forgotten.
+
+**One answer for every failure.** Expired, malformed, revoked and absent tokens all give code 4001. The app needs to know only that it must log in. An
+attacker would like to know more.
+
+**Cost.** One more round trip before the first message can be sent. Old apps can no longer connect.
+
+**Evidence.** `tests/test_gateway.py`. On the real servers, `python -m scripts.check_features token` connects through nginx, then searches the logs of
+nginx and both gateways for the tokens, and times how long a silent stranger is tolerated.
+
+**Exercises.**
+1. A *ticket* is an alternative: `POST /ws-ticket` returns a random value that works once, within 10 seconds, and goes into the URL. Why is it harmless
+   in a log? What does it need that our solution doesn't?
+2. One attacker opens 50,000 connections and stays silent. Calculate how many he can hold at a time, and add a limit per IP address in nginx. Who else
+   does that hit?
+3. Signed photo URLs (chapter 2) also carry a permission in the address. Why is that acceptable there?
+
+**Further reading.** RFC 6750 (2012), section 5.3, on bearer tokens in URLs, and RFC 6455 (2011), section 10, on the security of WebSockets.
+
+---
+
+## Looking back: five ideas that kept returning
+
+| Idea | Where it appeared |
+|---|---|
+| Between looking and acting, the world moves | Two admins leaving (4), reactions (7), receipts (8), blocking (9), rate limits (10), refresh tokens (11) |
+| Merge results, don't replay steps | Edits (6), reactions (7), watermarks (8) |
+| Whose clock? | Catching up (5), edits (6), receipts (8), blocking (9), rate limits (10) |
+| Announce first, then look | Reconnecting and `READY` (12), logging out (11), the overlap in catching up (5) |
+| Store a reference, and look up the truth late | The log (5), deletions (6), replies (7), sessions (11) |
+
+The first row lists six features with one bug. In each, the cure was the same: *make looking and acting a single step*. What differs is only who
+provides the step, whether a row lock, a primary key, a write timestamp, a Lua script or a conditional `UPDATE`. If you remember one thing from this
+document, let it be the question: **"what if something happens between these two lines?"**
+
+---

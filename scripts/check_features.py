@@ -8,9 +8,11 @@ Start everything with "docker compose up -d --build --wait", then run:
 import asyncio
 import json
 import sys
+import time
 import uuid
 from contextlib import AsyncExitStack
 import httpx
+from websockets.asyncio.client import connect
 
 from scripts.live import FRONT_DOOR, GATEWAYS, Client, compose, sql, steady, wait_until
 
@@ -411,6 +413,30 @@ async def logins():
     third.user = winners[0]
     await third.api("GET", "/chats", expect=401)
     check("and since a second use means theft, that login has ended", (await refresh(winners[0])).status_code == 401)
+
+@feature
+async def token_out_of_the_url():
+    alice, bob = await new_people("alice", "bob")
+    chat = await new_chat(alice, bob)
+    alice.base_url = bob.base_url = FRONT_DOOR   # through nginx, whose log is the one to look at
+    async with alice, bob:
+        text = unique("hello")
+        await alice.say(chat, text)
+        check("a socket that logs in with its first message works", await bob.got("MESSAGE", content=text))
+    async def first_message(raw):
+        async with connect(FRONT_DOOR.replace("http", "ws")+"/ws") as socket:
+            start = time.perf_counter()
+            if raw:
+                await socket.send(raw)
+            await asyncio.wait_for(socket.wait_closed(), 15)
+            return socket.close_code, time.perf_counter()-start
+    (bad, _), (pushy, _), (silent, waited) = await asyncio.gather(
+        first_message('{"type": "AUTH", "token": "x", "device_id": "d"}'), first_message('{"type": "PING"}'), first_message(None))
+    check("a bad token, or anything else first, closes the connection", bad == pushy == 4001)
+    check(f"a silent stranger is disconnected after {waited:.0f} seconds", silent == 4001 and 9 < waited < 12)
+    logs = compose("logs", "nginx", "gateway-a", "gateway-b", "--since", "2m")
+    check("the logs show the connection but no token", "GET /ws" in logs
+          and not any(p.user[kind] in logs for p in (alice, bob) for kind in ("access_token", "refresh_token")))
 
 # ---------------------------------------------------------------------------------------------------
 

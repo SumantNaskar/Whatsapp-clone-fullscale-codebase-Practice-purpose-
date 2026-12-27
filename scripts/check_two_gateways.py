@@ -10,12 +10,11 @@ import uuid
 from datetime import datetime
 import httpx
 from confluent_kafka import Consumer, TopicPartition
-from websockets.asyncio.client import connect
 
 from app.cassandra_db import get_message
 from app.config import KAFKA_BOOTSTRAP_SERVERS, MESSAGE_EVENTS_TOPIC
 from app.connection_manager import redis_client
-from scripts.demo import register, socket_url
+from scripts.demo import open_socket, register
 
 GATEWAY_A = "http://127.0.0.1:8001"
 GATEWAY_B = "http://127.0.0.1:8002"
@@ -61,7 +60,7 @@ async def main():
     # Listen in on the channel that gateway B gets its messages from
     async with redis_client.pubsub() as wiretap:
         await wiretap.subscribe("gateway-channel:gateway-b")
-        async with connect(socket_url(GATEWAY_A, alice)) as a, connect(socket_url(GATEWAY_B, bob)) as b:
+        async with await open_socket(GATEWAY_A, alice) as a, await open_socket(GATEWAY_B, bob) as b:
             homes = [await redis_client.get(f"conn:{u['user_id']}:demo") for u in (alice, bob)]
 
             await a.send(json.dumps({"type": "MESSAGE", "chat_id": chat_id, "content": text,

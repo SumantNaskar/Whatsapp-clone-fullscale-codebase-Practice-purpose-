@@ -4,6 +4,7 @@ A normal client library keeps several objects and buffers per connection. These 
 send PING, answer the server's pings, and note when each post arrives, so a small Protocol is enough.
 """
 import asyncio
+import json
 import multiprocessing
 import re
 import time
@@ -15,14 +16,16 @@ POST_NUMBER = re.compile(rb'"content": ?"post (\d+) ')
 
 def client_frame(opcode:int, payload:bytes):
     # Clients must mask what they send. A mask of zeros is allowed and leaves the bytes as they are
-    return bytes([0x80 | opcode, 0x80 | len(payload)]) + b"\0\0\0\0" + payload
+    size = bytes([0x80 | len(payload)]) if len(payload) < 126 else bytes([0x80 | 126]) + len(payload).to_bytes(2, "big")
+    return bytes([0x80 | opcode]) + size + b"\0\0\0\0" + payload
 
 PING = client_frame(1, b'{"type": "PING"}')
 
 class Subscriber(asyncio.Protocol):
-    def __init__(self, path:str, host:str, arrivals:dict, copies:dict, closed:dict):
-        self.request = (f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+    def __init__(self, token:str, host:str, arrivals:dict, copies:dict, closed:dict):
+        self.request = (f"GET /ws HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").encode()
+        self.login = client_frame(1, json.dumps({"type": "AUTH", "token": token, "device_id": "phone"}).encode())
         self.arrivals = arrivals
         self.copies = copies
         self.closed = closed
@@ -61,9 +64,8 @@ class Subscriber(asyncio.Protocol):
                 self.transport.close()
                 return
             self.open, self.buffer = True, rest
-            if not self.ready.done():
-                self.ready.set_result(None)
-            self.loop.call_later(PING_SECONDS, self.ping)
+            self.transport.write(self.login)
+            self.login = None
         while len(self.buffer) >= 2:
             length, start = self.buffer[1] & 0x7F, 2
             if length == 126:
@@ -78,6 +80,10 @@ class Subscriber(asyncio.Protocol):
                 self.transport.write(client_frame(10, payload))
             elif opcode == 8:
                 self.reason = f"{int.from_bytes(payload[:2], 'big')} {payload[2:].decode()}"
+            elif opcode == 1 and not self.ready.done():
+                # The first message is READY. A refused login closes the connection instead
+                self.ready.set_result(None)
+                self.loop.call_later(PING_SECONDS, self.ping)
             elif opcode == 1 and (post := POST_NUMBER.search(payload)):
                 number = int(post[1])
                 self.copies[number] += 1
@@ -91,12 +97,12 @@ async def _swarm(targets:list, pipe):
     limit = asyncio.Semaphore(CONNECTS_AT_ONCE)
     clients = []
 
-    async def join(host:str, port:int, path:str):
+    async def join(host:str, port:int, token:str):
         async with limit:
             for attempt in range(5):
                 try:
                     _, client = await asyncio.get_running_loop().create_connection(
-                        lambda: Subscriber(path, host, arrivals, copies, closed), host, port)
+                        lambda: Subscriber(token, host, arrivals, copies, closed), host, port)
                     await asyncio.wait_for(client.ready, 30)
                     clients.append(client)
                     return

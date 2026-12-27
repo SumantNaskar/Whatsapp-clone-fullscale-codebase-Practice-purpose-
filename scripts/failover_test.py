@@ -13,10 +13,9 @@ import sys
 import time
 from contextlib import AsyncExitStack
 import httpx
-from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
-from scripts.demo import socket_url
+from scripts.demo import open_socket
 from scripts.live import FRONT_DOOR, Client, compose, make_pairs, percentile, steady, table, wait_until
 
 VICTIM = "gateway-a"
@@ -46,7 +45,7 @@ class ReconnectingClient(Client):
             # Random, or everyone who was dropped would come back in the same instant
             await asyncio.sleep(random.uniform(0, backoff))
             try:
-                self.socket = await connect(socket_url(self.base_url, self.user), open_timeout=10, ping_interval=None)
+                self.socket = await open_socket(self.base_url, self.user, open_timeout=10, ping_interval=None)
                 self.back_at = time.perf_counter()
                 # The same client_msg_id, so a message whose ACK was lost isn't stored twice
                 for text in list(self.unacked):

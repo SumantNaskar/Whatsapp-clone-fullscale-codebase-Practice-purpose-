@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 import pytest
 from app import channel_fanout, connection_manager, kafka_consumer, kafka_fanout_consumer, kafka_producer, models, outbox
 from app.connection_manager import ConnectionManager
-from tests.conftest import headers, wait_for, ws_url
+from tests.conftest import connect, headers, wait_for
 
 @pytest.fixture
 def channel(client):
@@ -32,7 +32,7 @@ def test_subscribing(client, channel):
     assert client.get(history, headers=headers(2)).status_code == 403
 
 def test_only_the_owner_posts(client, channel):
-    with client.websocket_connect(ws_url(2)) as bob:
+    with connect(client, 2) as bob:
         bob.send_json({"type": "MESSAGE", "chat_id": channel, "content": "spam"})
         assert bob.receive_json()["detail"] == "Not a member of this chat"
 
@@ -64,7 +64,7 @@ def test_a_post_reaches_subscribers_on_any_gateway(client, channel, sessions, ca
         client.portal.start_task_soon(lambda: kafka_consumer.consume(
             "channels"+group, channel_fanout.handle_batch, channel_fanout.CHANNEL_BATCHES_TOPIC, channel_fanout.parse_batch)),
     ]
-    with client.websocket_connect(ws_url(1)) as alice, client.websocket_connect(ws_url(2)) as bob:
+    with connect(client, 1) as alice, connect(client, 2) as bob:
         alice.send_json({"type": "MESSAGE", "chat_id": channel, "content": "big news"})
         alice.receive_json()
         with sessions() as db:

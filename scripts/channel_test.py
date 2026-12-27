@@ -82,7 +82,7 @@ async def main(subscribers:int, posts:int, as_group:bool):
     user_ids = add_subscribers(chat_id, subscribers, as_group)
 
     started = time.perf_counter()
-    swarm = Swarm([(GATEWAYS[n % 2], 8000, f"/ws?token={create_access_token(user_id, 'sub', uuid.UUID(int=user_id))}&device_id=phone")
+    swarm = Swarm([(GATEWAYS[n % 2], 8000, create_access_token(user_id, "sub", uuid.UUID(int=user_id)))
                    for n, user_id in enumerate(user_ids)], SWARM_PROCESSES)
     online = await asyncio.to_thread(swarm.connected)
     print(f"{online} of {subscribers} subscribers online after {time.perf_counter()-started:.0f} s", file=sys.stderr)

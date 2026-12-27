@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid1
 import pytest
 from app import cassandra_db, models, receipts
-from tests.conftest import headers, ws_url
+from tests.conftest import connect, headers
 from tests.test_history import ago, ask, send
 
 def stored(cassandra):
@@ -38,7 +38,7 @@ def test_unknown_messages_and_strangers_leave_no_marks(client, sessions, cassand
     send(sessions, "hi")
     (message,) = stored(cassandra)
     receipt = {"type": "RECEIPT", "chat_id": 1, "msg_id": str(message.message_id), "sent_at": ago(), "status": "READ"}
-    with client.websocket_connect(ws_url(2)) as bob, client.websocket_connect(ws_url(3)) as eve:
+    with connect(client, 2) as bob, connect(client, 3) as eve:
         bob.send_json({**receipt, "msg_id": str(uuid1())})
         bob.send_json({"type": "PING"})
         bob.receive_json()
@@ -70,6 +70,6 @@ def test_chat_marks_and_sync(client, sessions, cassandra):
     upto = {"msg_id": str(message.message_id), "sent_at": marks[0]["read_upto"]["sent_at"]}
     assert marks == [{"user_id": 2, "delivered_upto": upto, "read_upto": upto}]
     assert client.get("/chats/1/receipts", headers=headers(3)).status_code == 403
-    with client.websocket_connect(ws_url(1)) as alice:
+    with connect(client, 1) as alice:
         received, _ = ask(alice, {"1": ago(minutes=1)})
     assert received[-1] == {"type": "RECEIPTS", "chat_id": 1, "receipts": marks}

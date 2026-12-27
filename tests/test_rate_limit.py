@@ -3,7 +3,7 @@ import asyncio
 import pytest
 from redis.exceptions import ConnectionError
 from app import rate_limit
-from tests.conftest import ws_url
+from tests.conftest import connect
 from tests.test_changes import say
 
 @pytest.fixture
@@ -43,7 +43,7 @@ def test_no_window_gets_more_than_burst_plus_rate(clock, window):
     asyncio.run(scenario())
 
 def test_the_sender_learns_what_to_resend_and_when(client, sessions, cassandra, redis):
-    with client.websocket_connect(ws_url(1)) as alice:
+    with connect(client, 1) as alice:
         answers = [say(alice, type="MESSAGE", content="x", client_msg_id=f"m{n}") for n in range(60)]
         refused = [a for a in answers if a["type"] == "ERROR"]
         assert refused and all(a["retry_after_ms"] > 0 and a["client_msg_id"].startswith("m") for a in refused)

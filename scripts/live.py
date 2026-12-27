@@ -8,10 +8,9 @@ import subprocess
 import time
 import uuid
 import httpx
-from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
-from scripts.demo import socket_url
+from scripts.demo import open_socket
 
 FRONT_DOOR = "http://127.0.0.1:8000"
 GATEWAYS = ["http://127.0.0.1:8001", "http://127.0.0.1:8002"]
@@ -67,7 +66,7 @@ class Client:
         self.copies = 0      # how many messages arrived, repeats included
 
     async def __aenter__(self):
-        self.socket = await connect(socket_url(self.base_url, self.user, self.device_id), open_timeout=30, ping_interval=None)
+        self.socket = await open_socket(self.base_url, self.user, self.device_id, open_timeout=30, ping_interval=None)
         self.tasks = [asyncio.create_task(self._read()), asyncio.create_task(self._ping())]
         return self
 
