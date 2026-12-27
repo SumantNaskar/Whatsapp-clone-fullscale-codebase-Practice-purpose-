@@ -1,6 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from typing import Literal
 import base64
 import uuid
 
@@ -21,7 +23,12 @@ def register(payload:UserCreate, db:Session=Depends(get_db)):
         raise HTTPException(status_code=409, detail="Username taken")
     user = User(username=payload.username, password_hash=hash_password(payload.password))
     db.add(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Someone else took the name between the check above and this commit
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Username taken")
     db.refresh(user)
     token = create_access_token(user.id, user.username)
     return Token(access_token=token, user_id=user.id, username=user.username)
@@ -64,7 +71,7 @@ def list_my_chats(current_user:User=Depends(get_current_user), db:Session=Depend
     )
 
 @router.get("/chats/{chat_id}/messages")
-def get_chat_history(chat_id:int, limit:int=50,
+def get_chat_history(chat_id:int, limit:int=Query(50, ge=1, le=200),
                      current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
     membership = db.query(ChatMember).filter(
         ChatMember.chat_id == chat_id, ChatMember.user_id == current_user.id
@@ -92,13 +99,23 @@ async def get_presence(user_id:int, current_user:User=Depends(get_current_user))
     return {"user_id":user_id, "online":online, "last_seen":last_seen}
 
 class DeviceKeyRegister(BaseModel):
-    device_id:str
+    device_id:str = Field(max_length=64)
     public_key:str
 
 @router.post("/devices/keys")
 def register_device_key_route(payload:DeviceKeyRegister, current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
-    key_bytes = base64.b64decode(payload.public_key)
-    db.add(DeviceKey(user_id=current_user.id, device_id=payload.device_id, identity_device_key=key_bytes))
+    try:
+        key_bytes = base64.b64decode(payload.public_key, validate=True)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="public_key is not valid base64")
+    # Replace, don't add: otherwise a device that changes its key would keep serving the old one
+    record = db.query(DeviceKey).filter(
+        DeviceKey.user_id == current_user.id, DeviceKey.device_id == payload.device_id
+    ).first()
+    if record:
+        record.identity_device_key = key_bytes
+    else:
+        db.add(DeviceKey(user_id=current_user.id, device_id=payload.device_id, identity_device_key=key_bytes))
     db.commit()
     return {"status": "registered"}
 
@@ -109,17 +126,25 @@ def get_device_key_route(user_id:int, device_id:str, current_user:User=Depends(g
         raise HTTPException(status_code=404, detail="No key registered for this device")
     return {"public_key_b64": base64.b64encode(record.identity_device_key).decode("ascii")}
 
-class PushTokenregister(BaseModel):
-    device_id:str
-    platfrom:str
-    push_token:str
+class PushTokenRegister(BaseModel):
+    device_id:str = Field(max_length=64)
+    platform:Literal["ios", "android"]
+    push_token:str = Field(max_length=512)
 
 @router.post("/device/push-token")
-def register_push_token(payload:PushTokenregister, current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
-    db.add(PushToken(
-        user_id=current_user.id, device_id=payload.device_id,
-        platform=payload.platfrom, push_token=payload.push_token
-    ))
+def register_push_token(payload:PushTokenRegister, current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
+    # One token per device, or the user would get every notification twice
+    record = db.query(PushToken).filter(
+        PushToken.user_id == current_user.id, PushToken.device_id == payload.device_id
+    ).first()
+    if record:
+        record.platform = payload.platform
+        record.push_token = payload.push_token
+    else:
+        db.add(PushToken(
+            user_id=current_user.id, device_id=payload.device_id,
+            platform=payload.platform, push_token=payload.push_token
+        ))
     db.commit()
     return {"status": "registered"}
 
@@ -135,6 +160,3 @@ def get_upload_url(payload:UploadUrlRequest, current_user:User=Depends(get_curre
         "upload_url": generate_upload_url(object_key, payload.content_type),
         "cdn_url": generate_download_url(object_key)
     }
-
-
-

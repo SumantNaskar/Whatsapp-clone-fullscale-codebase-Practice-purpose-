@@ -1,4 +1,6 @@
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, func, LargeBinary
+from sqlalchemy import (
+    Column, Integer, String, Boolean, DateTime, ForeignKey, Index, LargeBinary, Text, UniqueConstraint, Uuid, func
+)
 from sqlalchemy.orm import relationship
 from app.database import Base 
 
@@ -51,3 +53,22 @@ class PushToken(Base):
     push_token = Column(String(512), nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
+class OutboxEvent(Base):
+    """A message that is accepted but may not have reached Cassandra and Kafka yet. See app/outbox.py."""
+    __tablename__ = "outbox_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    message_id = Column(Uuid, unique=True, nullable=False)
+    chat_id = Column(Integer, ForeignKey("chats.id"), nullable=False)
+    sender_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    client_msg_id = Column(String(64), nullable=True)
+    content = Column(Text, nullable=False)
+    sent_at = Column(DateTime(timezone=True), nullable=False)
+    published_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        # Lets the database, not a racy check in Python, reject a message the client sent twice
+        UniqueConstraint("sender_id", "client_msg_id", name="uq_outbox_client_msg"),
+        # The relay only ever looks for unpublished rows, so index just those
+        Index("ix_outbox_pending", "id", postgresql_where=published_at.is_(None)),
+    )

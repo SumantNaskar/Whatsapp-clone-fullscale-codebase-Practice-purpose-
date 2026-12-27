@@ -1,3 +1,14 @@
+"""Finds which gateway holds a user's socket, and gets a message to it.
+
+A socket lives in the memory of one process, so other processes can't write to it. Redis holds
+the shared part:
+
+    conn:{user}:{device}       which gateway has the socket; expires unless the client pings
+    devices:{user}             every device that has connected; never expires
+    last_seen:{user}           Unix time of the last disconnect
+    gateway-channel:{gateway}  Pub/Sub channel each gateway listens on
+"""
+import asyncio
 import json
 import time
 import redis.asyncio as redis
@@ -6,10 +17,10 @@ from app.config import REDIS_HOST, REDIS_PORT, GATEWAY_ID
 
 redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
 
-PRESENCE_TTL_SECONDS = 60
+# Clients must send PING more often than this, or they count as offline
 REGISTRY_TTL_SECONDS = 60
 
-def _registry_key(user_id:int, device_id:int):
+def _registry_key(user_id:int, device_id:str):
     return "conn:" + str(user_id) + ":" + device_id
 
 class ConnectionManager:
@@ -17,76 +28,92 @@ class ConnectionManager:
         self.local_connection:dict[tuple, WebSocket] = {}
 
     async def start_pubsub_listener(self):
-        pubsub = redis_client.pubsub()
-        await pubsub.subscribe("gateway-channel:"+GATEWAY_ID)
-
-        for message in pubsub.listen():
-            if message["type"] != "message":
-                continue
-            payload = message["data"]
-            await self._deliver_local(payload["user_id"], payload["device_id"], payload["envelope"])
+        while True:
+            try:
+                async with redis_client.pubsub() as pubsub:
+                    await pubsub.subscribe("gateway-channel:"+GATEWAY_ID)
+                    async for message in pubsub.listen():
+                        if message["type"] != "message":
+                            continue
+                        payload = json.loads(message["data"])
+                        await self._deliver_local(payload["user_id"], payload["device_id"], payload["envelope"])
+            except redis.RedisError as e:
+                # Without this, one Redis restart would leave the gateway deaf until redeployed
+                print("Pubsub listener lost Redis, reconnecting: "+repr(e))
+                await asyncio.sleep(1)
 
     async def connect(self, user_id:int, device_id:str, websocket:WebSocket):
         await websocket.accept()
+        replaced = self.local_connection.get((user_id, device_id))
         self.local_connection[(user_id, device_id)] = websocket
 
         await redis_client.set(_registry_key(user_id, device_id), GATEWAY_ID, ex=REGISTRY_TTL_SECONDS)
         await redis_client.sadd("devices:"+str(user_id), device_id)
-        await redis_client.set("presence:"+str(user_id), "online", ex=PRESENCE_TTL_SECONDS)
-    
-    async def disconnect(self, user_id:int, device_id:str):
-        self.local_connection.pop((user_id, device_id), None)
-        await redis_client.delete(_registry_key(user_id, device_id))
-        await redis_client.srem("devices:"+str(user_id), device_id)
 
-        remaining = redis_client.smembers("devices:"+str(user_id), device_id)
-        if not remaining:
-            await redis_client.delete("presence:"+str(user_id))
-            await redis_client.set("last_seen"+str(user_id), str(int(time.time())))
-    
+        if replaced is not None:
+            try:
+                await replaced.close(4000)
+            except Exception:
+                pass  # It was already dead, which is why the client reconnected
+
+    async def disconnect(self, user_id:int, device_id:str, websocket:WebSocket):
+        # After a quick reconnect, the old socket's cleanup must not remove the new socket
+        if self.local_connection.get((user_id, device_id)) is not websocket:
+            return
+        del self.local_connection[(user_id, device_id)]
+
+        # The device may already have reconnected through another gateway
+        if await redis_client.get(_registry_key(user_id, device_id)) in (GATEWAY_ID, None):
+            await redis_client.delete(_registry_key(user_id, device_id))
+            await redis_client.srem("devices:"+str(user_id), device_id)
+
+        if not await self.is_online(user_id):
+            await redis_client.set("last_seen:"+str(user_id), str(int(time.time())))
+
     async def heartbeat(self, user_id:int, device_id:str):
-        await redis_client.expire(_registry_key(user_id, device_id), REGISTRY_TTL_SECONDS)
-        await redis_client.set("presence:"+str(user_id), "online", ex=PRESENCE_TTL_SECONDS)
+        # set, not expire: expire can't bring back a key that already timed out
+        await redis_client.set(_registry_key(user_id, device_id), GATEWAY_ID, ex=REGISTRY_TTL_SECONDS)
 
     async def is_online(self, user_id:int):
+        # The devices set never expires, so it can list devices from a crashed gateway.
+        # The conn: keys do expire, so only they prove a device is still connected.
         devices = await redis_client.smembers("devices:"+str(user_id))
-        return len(devices) > 0
-    
+        if not devices:
+            return False
+        return await redis_client.exists(*[_registry_key(user_id, d) for d in devices]) > 0
+
     async def get_last_seen(self, user_id:int):
-        value = await redis_client.smembers("last_seen:"+str(user_id))
+        value = await redis_client.get("last_seen:"+str(user_id))
         return int(value) if value else None
 
-    async def get_user_devices(self, user_id:int):
-        return await redis_client.smembers("devices:"+str(user_id))
-    
     async def _deliver_local(self, user_id:int, device_id:str, envelope:dict):
-        ws = self.local_connection((user_id, device_id))
+        ws = self.local_connection.get((user_id, device_id))
         if ws is None:
             return False
         try:
-            ws.send_json(envelope)
+            await ws.send_json(envelope)
+            return True
         except Exception:
-            await redis_client.disconnect(user_id, device_id)
+            await self.disconnect(user_id, device_id, ws)
             return False
-    
+
     async def send_to_user(self, user_id:int, envelope:dict):
-        devices = await redis_client.smembers("devices:"+str(user_id))
-        if devices is None:
-            return False
-        
+        """Send to all of a user's devices. True if at least one gateway took the message."""
         any_delivered = False
-        for device_id in devices:
-            connection = await redis_client.get(_registry_key(user_id, device_id))
-            if connection is None:
+        for device_id in await redis_client.smembers("devices:"+str(user_id)):
+            gateway = await redis_client.get(_registry_key(user_id, device_id))
+            if gateway is None:
                 continue
-            elif connection == GATEWAY_ID:
+            # Check for the socket itself: the Kafka consumers run in their own process,
+            # where GATEWAY_ID can match but the sockets live in the API process
+            if (user_id, device_id) in self.local_connection and gateway == GATEWAY_ID:
                 delivered = await self._deliver_local(user_id, device_id, envelope)
             else:
-                await redis.client.publish(
-                    "gateway-channel:"+connection,
+                receivers = await redis_client.publish(
+                    "gateway-channel:"+gateway,
                     json.dumps({"user_id": user_id, "device_id": device_id, "envelope": envelope})
                 )
-                delivered = True
+                delivered = receivers > 0
             any_delivered = delivered or any_delivered
 
         return any_delivered

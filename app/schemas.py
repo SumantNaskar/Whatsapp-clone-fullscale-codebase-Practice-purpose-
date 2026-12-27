@@ -1,6 +1,7 @@
-from pydantic import BaseModel, Field, field_validator
-from typing import Optional
+from pydantic import BaseModel, Field, TypeAdapter, field_validator
+from typing import Annotated, Literal, Optional, Union
 from datetime import datetime
+from uuid import UUID
 
 # bcrypt only uses the first 72 bytes of its input
 BCRYPT_MAX_BYTES = 72
@@ -31,7 +32,7 @@ class Token(BaseModel):
 class ChatCreate(BaseModel):
     member_usernames: list[str]
     is_group: bool = False
-    title: Optional[str] = None
+    title: Optional[str] = Field(default=None, max_length=100)
 
 class ChatOut(BaseModel):
     id: int
@@ -39,8 +40,31 @@ class ChatOut(BaseModel):
     is_group: bool
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = {"from_attributes": True}
 
+# Everything a client may send over the WebSocket. The "type" field picks the model.
 
+class PingIn(BaseModel):
+    type: Literal["PING"]
 
+class MessageIn(BaseModel):
+    type: Literal["MESSAGE"]
+    chat_id: int
+    content: str = Field(min_length=1, max_length=4096)
+    # Chosen by the client and reused when it retries, so a retry isn't stored twice
+    client_msg_id: Optional[str] = Field(default=None, max_length=64)
+
+class ReceiptIn(BaseModel):
+    type: Literal["RECEIPT"]
+    chat_id: int
+    msg_id: UUID
+    sent_at: datetime
+    status: Literal["DELIVERED", "READ"]
+
+class TypingIn(BaseModel):
+    type: Literal["TYPING"]
+    chat_id: int
+
+ClientEnvelope = TypeAdapter(
+    Annotated[Union[PingIn, MessageIn, ReceiptIn, TypingIn], Field(discriminator="type")]
+)

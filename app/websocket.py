@@ -1,104 +1,114 @@
-import json
-import uuid
-from datetime import datetime
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
-from sqlalchemy.orm import Session
+"""The WebSocket gateway: one long-lived connection per device.
+
+Database calls run in threads, because a blocking call here would freeze every other
+connection on this process. Each call opens its own short session: a session held for the
+life of the socket would use up the connection pool after a handful of users.
+"""
+import asyncio
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Query
+from pydantic import ValidationError
 
 from app.database import SessionLocal
 from app.models import ChatMember
 from app.auth import get_current_user_ws_token
 from app.connection_manager import manager
-from app.cassandra_db import insert_message, update_message_status, get_message
-from app.kafka_producer import publish_message_created
+from app.cassandra_db import update_message_status, get_message
+from app.outbox import enqueue_message
+from app.schemas import ClientEnvelope, MessageIn, PingIn, ReceiptIn, TypingIn
 
 router = APIRouter()
 
+def authenticate(token:str):
+    with SessionLocal() as db:
+        return get_current_user_ws_token(token, db).id
+
+def get_member_ids(chat_id:int):
+    with SessionLocal() as db:
+        return {m.user_id for m in db.query(ChatMember).filter(ChatMember.chat_id == chat_id)}
+
+def save_message(user_id:int, envelope:MessageIn):
+    with SessionLocal() as db:
+        return enqueue_message(db, envelope.chat_id, user_id, envelope.content, envelope.client_msg_id)
+
 @router.websocket("/ws")
-async def websocket_endpoint(websocket:WebSocket, token:str=Query(...), device_id:str=Query(...)):
-    db = SessionLocal()
+async def websocket_endpoint(websocket:WebSocket, token:str=Query(...), device_id:str=Query(..., max_length=64)):
     try:
-        user = get_current_user_ws_token(token, db)
-    except:
-        websocket.close(4001)
-    
-    await manager.connect(user.id, device_id, websocket)
+        user_id = await asyncio.to_thread(authenticate, token)
+    except HTTPException:
+        await websocket.close(4001)
+        return
 
     try:
+        await manager.connect(user_id, device_id, websocket)
         while True:
-            raw = websocket.recieve_text()
-            envelope = json.dumps(raw)
-            await handle_envelope(user, device_id, envelope, db)
+            raw = await websocket.receive_text()
+            try:
+                envelope = ClientEnvelope.validate_json(raw)
+            except ValidationError:
+                await send_error(websocket, "Malformed envelope")
+                continue
+            await handle_envelope(user_id, device_id, websocket, envelope)
     except WebSocketDisconnect:
-        await manager.disconnect(user.id, device_id, websocket)
+        pass
     finally:
-        db.close()
+        # Runs on errors too, so a crashed connection doesn't leave the user online
+        await manager.disconnect(user_id, device_id, websocket)
 
-async def handle_envelope(sender, device_id, envelope, db:Session):
-    envelope_type = envelope.get("type")
+async def send_error(websocket:WebSocket, detail:str):
+    await websocket.send_json({"type": "ERROR", "detail": detail})
 
-    if envelope_type == "PING":
-        await manager.heartbeat(sender.id, device_id)
-        await manager.send_to_user(sender.id, {"type":"PONG"})
-        return
-    
-    if envelope_type == "MESSAGE":
-        await handle_new_message(sender, envelope, db)
-        return
-    
-    if envelope_type == "RECIEPT":
-        await handle_reciept(sender, envelope, db)
-        return
-    
-    if envelope_type == "TYPING":
-        await handle_typing(sender, envelope, db)
-        return
-    
-async def handle_new_message(sender, envelope:dict, db:Session):
-    chat_id = envelope["chat_id"]
-    content = envelope["content"]
-    client_msg_id = envelope.get("client_msg_id")
-
-    membership = db.query(ChatMember).filter(ChatMember.chat_id==chat_id, ChatMember.user_id == sender.id).first()
-    if not membership:
-        await manager.send_to_user(sender.id, {"type": "ERROR", "detail": "Not a member of this chat"})
+async def handle_envelope(user_id:int, device_id:str, websocket:WebSocket, envelope):
+    if isinstance(envelope, PingIn):
+        await manager.heartbeat(user_id, device_id)
+        await websocket.send_json({"type": "PONG"})
         return
 
-    result = insert_message(chat_id, sender.id, content)
+    # Being logged in isn't enough: every other envelope acts on a chat, so check membership
+    member_ids = await asyncio.to_thread(get_member_ids, envelope.chat_id)
+    if user_id not in member_ids:
+        await send_error(websocket, "Not a member of this chat")
+        return
 
-    await manager.send_to_user(sender.id, {
+    if isinstance(envelope, MessageIn):
+        await handle_new_message(user_id, websocket, envelope)
+    elif isinstance(envelope, ReceiptIn):
+        await handle_receipt(user_id, envelope)
+    elif isinstance(envelope, TypingIn):
+        await handle_typing(user_id, envelope, member_ids)
+
+async def handle_new_message(user_id:int, websocket:WebSocket, envelope:MessageIn):
+    result = await asyncio.to_thread(save_message, user_id, envelope)
+
+    # Only acknowledged once it's committed. No ACK means the client should send it again
+    await websocket.send_json({
         "type": "ACK",
-        "client_msg_id": client_msg_id,
+        "client_msg_id": envelope.client_msg_id,
         "msg_id": str(result["message_id"]),
+        "sent_at": result["sent_at"].isoformat(),
         "status": "SENT"
     })
 
-    publish_message_created(chat_id, result["message_id"], sender.id, result["sent_at"])
+async def handle_receipt(user_id:int, envelope:ReceiptIn):
+    # Read first: a Cassandra UPDATE creates the row if it doesn't exist
+    message = await asyncio.to_thread(get_message, envelope.chat_id, envelope.msg_id, envelope.sent_at)
+    if message is None or message.sender_id == user_id:
+        return
+    # Receipts can arrive out of order, and a late DELIVERED mustn't undo a READ
+    if message.status == "READ":
+        return
 
-async def handle_reciept(sender, envelope:dict, db:Session):
-    chat_id = envelope["chat_id"]
-    sent_at = datetime.fromisoformat(envelope["sent_at"])
-    message_id = uuid.UUID(envelope["msg_id"])
-    new_status = envelope["status"]
+    await asyncio.to_thread(
+        update_message_status, envelope.chat_id, envelope.msg_id, envelope.sent_at, envelope.status
+    )
+    await manager.send_to_user(message.sender_id, {
+        "type": "STATUS_UPDATE",
+        "msg_id": str(envelope.msg_id),
+        "status": envelope.status
+    })
 
-    update_message_status(chat_id, sent_at, message_id)
-
-    message_row = get_message(chat_id, sent_at, message_id)
-    if message_row:
-        await manager.send_to_user(message_row.sender_id, {
-            "type": "STATUS_UPDATE",
-            "msg_id": str(message_id),
-            "status": new_status
+async def handle_typing(user_id:int, envelope:TypingIn, member_ids:set):
+    # Never stored: a lost typing notice doesn't matter
+    for member_id in member_ids - {user_id}:
+        await manager.send_to_user(member_id, {
+            "type": "TYPING", "chat_id": envelope.chat_id, "user_id": user_id
         })
-    
-async def handle_typing(sender, envelope:dict, db:Session):
-    chat_id = envelope["chat_id"]
-    other_members = db.query(ChatMember).filter(
-        ChatMember.chat_id == chat_id, ChatMember.user_id != sender.id
-    ).all()
-
-    for member in other_members:
-        await manager.send_to_user(sender.id, {
-            "type": "TYPING", "chat_id": chat_id, "user_id": sender.id
-        })
-
-

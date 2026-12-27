@@ -1,6 +1,5 @@
+"""Message history. Partitioned by chat, newest first, so one chat's history is one fast read."""
 import time
-import uuid
-from datetime import datetime, timezone
 from cassandra.cluster import Cluster, NoHostAvailable
 from app.config import CASSANDRA_HOSTS
 
@@ -33,7 +32,7 @@ def get_cassandra_session():
                             status        text,
                             PRIMARY KEY   ((chat_id), sent_at, message_id)
                             ) WITH CLUSTERING ORDER BY (sent_at DESC, message_id DESC)
-            """) 
+            """)
             _session = session
             return _session
         except NoHostAvailable as e:
@@ -43,10 +42,11 @@ def get_cassandra_session():
     
     raise RuntimeError ("Failed to connect after multiple attempts")
 
-def insert_message(chat_id, sender_id, content, message_type="text", media_url=None):
+def insert_message(chat_id, sender_id, content, message_id, sent_at, message_type="text", media_url=None):
     session = get_cassandra_session()
-    sent_at = datetime.now(timezone.utc)
-    message_id = uuid.uuid4()
+    # Cassandra keeps the write with the newest timestamp. Using sent_at means that when the
+    # outbox relay repeats this insert, it can't overwrite a later READ status with SENT.
+    write_timestamp = int(sent_at.timestamp() * 1_000_000)
 
     session.execute("""
         INSERT INTO messages (
@@ -60,10 +60,9 @@ def insert_message(chat_id, sender_id, content, message_type="text", media_url=N
                     status
                     )
         VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+        USING TIMESTAMP %s
     """,
-        (chat_id,sent_at,message_id,sender_id,content,message_type,media_url,"sent",))
-
-    return {"message_id":message_id, "sent_at":sent_at}
+        (chat_id,sent_at,message_id,sender_id,content,message_type,media_url,"SENT",write_timestamp))
 
 def get_chat_history(chat_id, limit=50):
     session = get_cassandra_session()
