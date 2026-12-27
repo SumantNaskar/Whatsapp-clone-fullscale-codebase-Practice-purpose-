@@ -260,6 +260,44 @@ async def edit_and_delete():
               rows == [["0"]] and history[sent["msg_id"]]["content"] is None)
         check("and the quick edit was kept", history[quick["msg_id"]]["content"] == "fixed")
 
+@feature
+async def replies_and_reactions():
+    alice, bob, carol = await new_people("alice", "bob", "carol")
+    group = await new_chat(alice, bob, carol, title="Lunch")
+    other_chat = await new_chat(alice, bob)
+    async with alice, bob:
+        question = await alice.say(group, unique("pizza?"))
+        await bob.got("MESSAGE", message_id=question["msg_id"])
+        pointer = {"msg_id": question["msg_id"], "sent_at": question["sent_at"]}
+        async def reply(chat_id:int, text:str):
+            await bob.socket.send(json.dumps({"type": "MESSAGE", "chat_id": chat_id, "content": text,
+                                              "client_msg_id": text, "reply_to": pointer}))
+        await reply(group, "yes please")
+        answer = await alice.got("MESSAGE", content="yes please")
+        check("Alice sees which message Bob replied to", answer["reply_to"]["msg_id"] == question["msg_id"])
+        original = await alice.api("GET", f"/chats/{group}/messages/{pointer['msg_id']}", params={"sent_at": pointer["sent_at"]})
+        check("and can load the original", original["content"].startswith("pizza?"))
+        await reply(other_chat, "leaked")
+        check("a reply can't point into another chat", await bob.got("ERROR", client_msg_id="leaked"))
+
+        for emoji in ("👍", "🍕"):
+            await bob.do("REACTION", group, question, emoji=emoji)
+        await alice.do("REACTION", group, question, emoji="🍕")
+        both = {"🍕": sorted([alice.id, bob.id])}
+        def reactions(message):
+            return {emoji: sorted(users) for emoji, users in message["reactions"].items()}
+        check("a second reaction replaces the first, on every device", await wait_until(lambda: any(
+            reactions(e) == both for e in bob.envelopes if e["type"] == "MESSAGE_UPDATED"), 15))
+        async with carol:
+            carol.positions[group] = question["sent_at"]
+            state = [e for e in await carol.sync() if e.get("message_id") == question["msg_id"]][-1]
+            check("someone who was away gets the same", reactions(state) == both)
+        await asyncio.gather(*[bob.do("REACTION", group, question, emoji=e) for e in ("😀", "😮", "😢", "😡")])
+        await bob.do("REACTION", group, question, emoji=None)
+        await alice.got("MESSAGE_UPDATED", reactions={"🍕": [alice.id]})
+        history = {m["message_id"]: m for m in await alice.api("GET", f"/chats/{group}/messages")}
+        check("four at once and a removal leave only Alice's", history[question["msg_id"]]["reactions"] == {"🍕": [alice.id]})
+
 # ---------------------------------------------------------------------------------------------------
 
 async def main(wanted:list):

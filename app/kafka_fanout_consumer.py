@@ -3,10 +3,9 @@ from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
 from app.models import Channel, ChatMember
-from app.cassandra_db import get_message
 from app.channel_fanout import split_post
 from app.connection_manager import manager
-from app.events import envelope, subject
+from app.events import envelope, load_subject
 from app.kafka_consumer import run_consumer
 
 def run():
@@ -33,15 +32,11 @@ async def handle_event(event:dict):
         # Someone who was just removed is no longer a member, but needs to know
         recipients.add(event["payload"]["user_id"])
 
-    message_row = None
-    if subject(event):
-        sent_at, message_id = subject(event)
-        message_row = get_message(chat_id, message_id, sent_at)
-        if message_row is None:
-            return
-
+    message = load_subject(event)
+    if message is None and event["kind"] != "GROUP":
+        return
     for user_id in recipients:
-        await manager.send_to_user(user_id, envelope(event, message_row))
+        await manager.send_to_user(user_id, envelope(event, message))
 
 if __name__ == "__main__":
     run()

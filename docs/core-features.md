@@ -469,3 +469,67 @@ the text. On the real servers, Carol is offline during an edit and a deletion, a
 and operation-based replication.
 
 ---
+
+## 7. Replies and reactions: let the key enforce the rule
+
+**Problem.** The rule is "one reaction per person per message". The obvious code reads the old reaction, then
+decides whether to insert or replace. Between the read and the write there is a gap, and two taps in quick succession,
+through two gateways, both find nothing and both insert. Chapter 4 solved such a race with a lock. Cassandra
+has no locks to offer, and here we don't need one.
+
+**Definitions.** An *upsert* inserts a row or, if its key exists, replaces it. An operation is *idempotent* if doing
+it twice has the same effect as doing it once. A *reference* names something, while a *copy* repeats its content.
+
+**Design, reactions.** The rule becomes the primary key:
+
+```sql
+PRIMARY KEY ((chat_id), sent_at, message_id, user_id)
+```
+
+There is exactly one place where Bob's reaction to this message can be. A second reaction can only overwrite the first.
+There is no check to race with, because there is no check.
+
+The order of the columns has a purpose too. The first three are the key of `messages`. So the reactions to a page of
+messages sit next to each other, in the same order as the messages, and one query fetches them all.
+
+**Why it holds.** Claim: *after any number of concurrent reactions by one person, exactly one or none remains, and every
+reader agrees which*.
+
+1. All of them write the same row, by the definition of the key. So at most one remains.
+2. Cassandra keeps the value with the newest write timestamp, whatever order the writes arrive in. Taking the newest is
+   commutative, associative and idempotent, so order and repetition don't matter.
+3. The timestamp is the event's own time, and not the moment of writing. So a relay that repeats its work after a
+   crash writes the same value at the same time again, and changes nothing.
+
+*Which* one remains depends on the gateways' clocks. If somebody taps two emojis within milliseconds through two gateways,
+the "wrong" one may win. For a reaction that is acceptable. For money it wouldn't be.
+
+**Taking a reaction back** stores an empty text instead of deleting the row. A deleted row becomes a tombstone that every
+later read of that page has to step over, and people toggle reactions a lot.
+
+**Design, replies.** A reply stores the original's key: `reply_to: {msg_id, sent_at}`. It could have stored the quoted text,
+which would save a read. But then the text exists twice, and after "delete for everyone" the quote would still show it.
+With a reference, the original's tombstone applies to every reply at once. If the original is further back than the
+app has loaded, `GET /chats/{id}/messages/{msg_id}` fetches it.
+
+**A reference is also a door.** Suppose Eve sends a reply in *her* chat that points at a message in *yours*. If the server
+looked messages up by id alone, she could load your message through it. `find_message` always searches inside the chat
+whose membership was just checked, so the pointer leads nowhere. Following a reference that the user supplied without
+checking permission is among the most common security holes on the web. Its name is *insecure direct object reference*.
+
+**Cost.** History needs a second query per page. A reaction sends the whole message again to every member. In a group of 200
+where everybody reacts, that is 200 × 200 = 40,000 deliveries for a few bytes of news each.
+
+**Evidence.** `tests/test_reactions.py`. On the real servers, `python -m scripts.check_features repl` sends four reactions at
+once, then a removal, and reads back what is left.
+
+**Exercises.**
+1. Change the rule to "up to three *different* emojis per person". What is the key now? Can a key alone express "up to three"?
+2. Design reaction *counts* for a channel with 50,000 readers. Why is `count = count + 1` neither idempotent nor safe to
+   repeat, and what does that mean for our relay?
+3. Reduce the 40,000 deliveries. What would you wait for, and what does the user notice?
+
+**Further reading.** Shapiro et al. (2011), as above: a last-write-wins register is the simplest such data type. Pat Helland,
+*Idempotence Is Not a Medical Condition* (2012). OWASP, *Insecure Direct Object Reference Prevention Cheat Sheet*.
+
+---

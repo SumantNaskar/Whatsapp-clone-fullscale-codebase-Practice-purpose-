@@ -14,11 +14,11 @@ Run it with: python -m app.outbox
 import time
 from datetime import datetime, timedelta, timezone
 from cassandra.util import uuid_from_time
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.cassandra_db import append_to_log, delete_message, edit_message, get_message, insert_message
+from app.cassandra_db import append_to_log, delete_message, edit_message, get_message, insert_message, set_reaction
 from app.database import SessionLocal
 from app.events import about
 from app.kafka_producer import publish_messages
@@ -47,7 +47,8 @@ def add_event(db:Session, chat_id:int, sender_id:int, kind:str, payload:dict=Non
     # Unlike uuid.uuid1(), this doesn't put the server's MAC address in the id.
     event = OutboxEvent(
         message_id=uuid_from_time(now), chat_id=chat_id, sender_id=sender_id, kind=kind,
-        payload=payload, target_id=about(payload)[1] if payload and "msg_id" in payload else None, content=content, client_msg_id=client_msg_id, sent_at=sent_at
+        payload=payload, target_id=about(payload)[1] if payload and "msg_id" in payload else None,
+        content=content, client_msg_id=client_msg_id, sent_at=sent_at
     )
     db.add(event)
     return event
@@ -67,13 +68,17 @@ def enqueue(db:Session, chat_id:int, sender_id:int, kind:str, payload:dict=None,
                 raise
     return {"message_id": event.message_id, "sent_at": event.sent_at}
 
-def enqueue_message(db:Session, chat_id:int, sender_id:int, content:str, client_msg_id:str=None):
-    return enqueue(db, chat_id, sender_id, "MESSAGE", content=content, client_msg_id=client_msg_id)
+def enqueue_message(db:Session, chat_id:int, sender_id:int, content:str, client_msg_id:str=None, reply_to:dict=None):
+    return enqueue(db, chat_id, sender_id, "MESSAGE", reply_to, content=content, client_msg_id=client_msg_id)
 
 def store(event:OutboxEvent):
     """Write what this event changes to Cassandra. The relay may repeat this after a crash."""
     if event.kind == "MESSAGE":
-        insert_message(event.chat_id, event.sender_id, event.content, event.message_id, event.sent_at)
+        reply_to = about(event.payload) if event.payload else None
+        insert_message(event.chat_id, event.sender_id, event.content, event.message_id, event.sent_at, reply_to)
+    elif event.kind == "REACTION":
+        sent_at, message_id = about(event.payload)
+        set_reaction(event.chat_id, message_id, sent_at, event.sender_id, event.payload["emoji"], event.sent_at)
     elif event.kind in ("EDIT", "DELETE"):
         sent_at, message_id = about(event.payload)
         message = get_message(event.chat_id, message_id, sent_at)
@@ -83,13 +88,16 @@ def store(event:OutboxEvent):
                 edit_message(event.chat_id, message_id, sent_at, event.content, event.sent_at)
             else:
                 delete_message(event.chat_id, message_id, sent_at, event.sent_at)
+        elif event.kind == "EDIT":
+            event.content = ""  # Too late, and the outbox shouldn't keep the text of a deleted message
     append_to_log(event.chat_id, event.sent_at, event.message_id, event.sender_id, event.kind, event.payload)
 
 def forget_content(db:Session, event:OutboxEvent):
     """Published rows stay here for a week, so a deleted message has to be erased from them as well."""
     _, message_id = about(event.payload)
     db.query(OutboxEvent).filter(
-        or_(OutboxEvent.message_id == message_id, OutboxEvent.target_id == message_id)
+        or_(OutboxEvent.message_id == message_id,
+            and_(OutboxEvent.target_id == message_id, OutboxEvent.kind == "EDIT"))  # not the replies to it
     ).update({"content": ""}, synchronize_session=False)
 
 def find_waiting_message(db:Session, chat_id:int, message_id):

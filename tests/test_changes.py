@@ -37,7 +37,7 @@ def test_edit_then_delete(client, alice, sessions, message):
     relay(sessions)
     (row,) = history(client)  # the message is still there, as a tombstone
     assert row["deleted"] and row["content"] is None and row["message_id"] == message["msg_id"]
-    assert say(alice, type="EDIT", content="back", **message)["detail"] == "This message was deleted"
+    assert say(alice, type="EDIT", content="back", **message)["detail"] == "This message doesn't exist or was deleted"
 
 def test_nothing_keeps_a_copy_of_deleted_content(client, alice, sessions, cassandra, message):
     say(alice, type="EDIT", content="secret plan, version 2", **message)
@@ -69,6 +69,8 @@ def test_an_edit_that_arrives_after_the_deletion_changes_nothing(client, session
         outbox.enqueue(db, 1, 1, "EDIT", payload, content="zombie")
     relay(sessions)
     assert history(client)[0]["deleted"] and history(client)[0]["content"] is None
+    with sessions() as db:
+        assert db.query(models.OutboxEvent).filter(models.OutboxEvent.content != "").count() == 0
 
 def test_repeating_everything_after_a_crash_changes_nothing(client, alice, sessions, message):
     say(alice, type="EDIT", content="new plan", **message)

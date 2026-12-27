@@ -6,14 +6,15 @@ from types import SimpleNamespace
 TYPES = {"chat_id": int, "sender_id": int, "user_id": int, "message_id": uuid.UUID, "event_id": uuid.UUID,
          "sent_at": datetime, "status": str, "content": str}
 
-# Each table's partition key and clustering columns, and whether it's sorted newest first
+# Each table's partition key and clustering columns, and which of them are sorted in descending order
 TABLES = {
-    "messages": (("chat_id", "sent_at", "message_id"), True),
-    "chat_log": (("chat_id", "sent_at", "event_id"), False),
+    "messages": (("chat_id", "sent_at", "message_id"), ("sent_at", "message_id")),
+    "reactions": (("chat_id", "sent_at", "message_id", "user_id"), ("sent_at", "message_id")),
+    "chat_log": (("chat_id", "sent_at", "event_id"), ()),
 }
 
 # Columns that may be missing from a row. Cassandra returns null for them
-OPTIONAL = ("edited_at", "deleted_at")
+OPTIONAL = ("edited_at", "deleted_at", "reply_to_id", "reply_to_sent_at")
 
 def _stored(value):
     """What Cassandra keeps: times have milliseconds, and come back in UTC but without saying so."""
@@ -59,7 +60,7 @@ class FakeCassandra:
         return self._select(table, cql, params)
 
     def _select(self, table, cql, params):
-        primary_key, newest_first = TABLES[table]
+        primary_key, descending = TABLES[table]
         found = {k: v for k, v in self.tables[table].items()}
         where = re.search(r"WHERE (.*?)(?: LIMIT %s)?$", cql)[1].split(" AND ")
         assert where[0].replace(" ", "") == "chat_id=%s", "a query must name its partition first"
@@ -76,7 +77,10 @@ class FakeCassandra:
                 matches = lambda left, right=right, compare=compare: getattr(left, compare)(right)
             positions = [primary_key.index(c) for c in columns]
             found = {k: v for k, v in found.items() if matches(_sortable(tuple(k[p] for p in positions)))}
-        rows = [self._row(found[k]) for k in sorted(found, key=_sortable, reverse=newest_first)]
+        keys = list(found)
+        for position, column in reversed(list(enumerate(primary_key))):  # sorting is stable, so the first column decides
+            keys.sort(key=lambda k: _sortable(k)[position], reverse=column in descending)
+        rows = [self._row(found[k]) for k in keys]
         return rows[:next(params)] if cql.endswith("LIMIT %s") else rows
 
     def _checked(self, column, value):

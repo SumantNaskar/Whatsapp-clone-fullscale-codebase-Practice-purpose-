@@ -13,8 +13,8 @@ from app.models import User, Chat, ChatMember, Channel, ChannelSubscriber, Devic
 from app.schemas import UserCreate, UserLogin, ChatCreate, ChannelCreate, Token, ChatOut
 from app.auth import hash_password, verify_password, create_access_token, get_current_user
 from app.connection_manager import manager
-from app.cassandra_db import get_chat_history as cassandra_get_history
-from app.events import message_fields
+from app.cassandra_db import get_chat_history as cassandra_get_history, get_message
+from app.events import show_messages, utc
 from app.media import generate_upload_url, generate_download_url, ensure_bucket_exists
 from app.outbox import add_event
 
@@ -120,6 +120,16 @@ def unsubscribe(chat_id:int, current_user:User=Depends(get_current_user), db:Ses
     db.commit()
     return {"status": "unsubscribed"}
 
+def readable_since(db:Session, chat_id:int, user:User):
+    """From when on this user may read this chat. None means from the beginning."""
+    membership = db.query(ChatMember).filter(ChatMember.chat_id == chat_id, ChatMember.user_id == user.id).first()
+    if membership:
+        # What a group said before you joined wasn't said to you
+        return membership.created_at
+    if db.get(ChannelSubscriber, (chat_id, user.id)):
+        return None
+    raise HTTPException(status_code=403, detail="Not a member of this chat")
+
 @router.get("/chats/{chat_id}/messages")
 def get_chat_history(chat_id:int, limit:int=Query(50, ge=1, le=200),
                      before:datetime=None, before_id:uuid.UUID=None,
@@ -128,16 +138,20 @@ def get_chat_history(chat_id:int, limit:int=Query(50, ge=1, le=200),
     as before and before_id. An empty page means there is nothing older."""
     if before_id is not None and before is None:
         raise HTTPException(status_code=400, detail="before_id needs before")
-    membership = db.query(ChatMember).filter(
-        ChatMember.chat_id == chat_id, ChatMember.user_id == current_user.id
-    ).first()
-    if not membership and not db.get(ChannelSubscriber, (chat_id, current_user.id)):
-        raise HTTPException(status_code=403, detail="Not a member of this chat")
-
-    # What a group said before you joined wasn't said to you. A channel is public, so there it's all visible
-    since = membership.created_at if membership else None
+    since = readable_since(db, chat_id, current_user)
     rows = cassandra_get_history(chat_id, limit=limit, since=since, before=before, before_id=before_id)
-    return [{**message_fields(r), "status": r.status} for r in reversed(rows)]
+    messages = show_messages(chat_id, rows)
+    return [{**messages[r.message_id], "status": r.status} for r in reversed(rows)]
+
+@router.get("/chats/{chat_id}/messages/{message_id}")
+def get_one_message(chat_id:int, message_id:uuid.UUID, sent_at:datetime,
+                    current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
+    """For showing the original of a reply that is further back than the app has loaded."""
+    since = readable_since(db, chat_id, current_user)
+    row = get_message(chat_id, message_id, sent_at)
+    if row is None or (since and utc(row.sent_at) < utc(since)):
+        raise HTTPException(status_code=404, detail="No such message")
+    return show_messages(chat_id, [row])[message_id]
 
 @router.get("/users/{user_id}/presence")
 async def get_presence(user_id:int, current_user:User=Depends(get_current_user)):

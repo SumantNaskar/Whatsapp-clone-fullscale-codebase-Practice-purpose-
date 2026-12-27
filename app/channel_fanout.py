@@ -16,11 +16,10 @@ import json
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.cassandra_db import get_message
 from app.config import CHANNEL_BATCHES_TOPIC
 from app.connection_manager import manager
 from app.database import SessionLocal
-from app.events import envelope, subject
+from app.events import envelope, load_subject
 from app.kafka_consumer import parse_event, run_consumer
 from app.kafka_producer import publish_channel_batches
 from app.models import ChannelSubscriber
@@ -62,11 +61,9 @@ async def handle_batch(batch:dict):
     with SessionLocal() as db:
         user_ids = subscribers_in(db, batch)
 
-    sent_at, message_id = subject(batch)
-    message_row = get_message(chat_id, message_id, sent_at)
-    if message_row is None:
-        return
-    await manager.send_to_many(user_ids, envelope(batch, message_row))
+    message = load_subject(batch)
+    if message is not None:
+        await manager.send_to_many(user_ids, envelope(batch, message))
 
 if __name__ == "__main__":
     print("Channel fan-out worker started")

@@ -82,12 +82,17 @@ class SyncIn(BaseModel):
     type: Literal["SYNC"]
     cursors: dict[int, datetime] = Field(max_length=5000)
 
+class MessageRef(BaseModel):
+    msg_id: UUID
+    sent_at: datetime
+
 class MessageIn(BaseModel):
     type: Literal["MESSAGE"]
     chat_id: int
     content: str = Field(min_length=1, max_length=4096)
     # Chosen by the client and reused when it retries, so a retry isn't stored twice
     client_msg_id: Optional[str] = Field(default=None, max_length=64)
+    reply_to: Optional[MessageRef] = None
 
 class AboutMessage(BaseModel):
     """Names an earlier message. Cassandra needs all three parts to find it."""
@@ -103,6 +108,19 @@ class EditIn(AboutMessage):
 class DeleteIn(AboutMessage):
     type: Literal["DELETE"]
 
+class ReactionIn(AboutMessage):
+    """A new reaction replaces the user's old one. null takes it back."""
+    type: Literal["REACTION"]
+    emoji: Optional[str] = Field(max_length=16)
+
+    @field_validator("emoji")
+    @classmethod
+    def not_ordinary_text(cls, value):
+        # Not a full emoji check, which needs Unicode's tables. It stops words from being used as reactions
+        if value is not None and (value.isascii() or any(c.isspace() or c.isalpha() for c in value)):
+            raise ValueError("Not an emoji")
+        return value
+
 class ReceiptIn(BaseModel):
     type: Literal["RECEIPT"]
     chat_id: int
@@ -115,5 +133,5 @@ class TypingIn(BaseModel):
     chat_id: int
 
 ClientEnvelope = TypeAdapter(
-    Annotated[Union[PingIn, SyncIn, MessageIn, EditIn, DeleteIn, ReceiptIn, TypingIn], Field(discriminator="type")]
+    Annotated[Union[PingIn, SyncIn, MessageIn, EditIn, DeleteIn, ReactionIn, ReceiptIn, TypingIn], Field(discriminator="type")]
 )

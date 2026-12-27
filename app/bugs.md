@@ -65,3 +65,4 @@
 [x] models.py: listing your chats read the whole membership table. Now an index on user_id. Indexes follow queries.
 [x] cassandra_db.py: every message stored a null media_url, and Cassandra keeps a tombstone for each null. Now empty columns are left out. Writing nothing versus writing null.
 [x] websocket.py: an error didn't say which message it was about, so a client that had sent several couldn't tell. Correlating replies with requests.
+[x] outbox.py: an edit that was accepted just as its message was deleted was ignored, but its text stayed in the outbox for a week. Finding every copy.

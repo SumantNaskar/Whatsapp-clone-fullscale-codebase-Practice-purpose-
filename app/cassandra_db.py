@@ -35,6 +35,18 @@ SCHEMA = [
     # CREATE ... IF NOT EXISTS leaves an existing table as it is, so later columns are added one by one
     "ALTER TABLE messages ADD IF NOT EXISTS edited_at timestamp",
     "ALTER TABLE messages ADD IF NOT EXISTS deleted_at timestamp",
+    "ALTER TABLE messages ADD IF NOT EXISTS reply_to_id uuid",
+    "ALTER TABLE messages ADD IF NOT EXISTS reply_to_sent_at timestamp",
+    # The key allows one row per user and message. That is the rule "one reaction each": a second one
+    # can only replace the first. The leading columns match messages, so a page of both is one range
+    """CREATE TABLE IF NOT EXISTS reactions(
+           chat_id       int,
+           sent_at       timestamp,
+           message_id    uuid,
+           user_id       int,
+           emoji         text,
+           PRIMARY KEY   ((chat_id), sent_at, message_id, user_id)
+       ) WITH CLUSTERING ORDER BY (sent_at DESC, message_id DESC, user_id ASC)""",
 ]
 
 _session = None
@@ -71,13 +83,16 @@ def _write_time(moment):
         moment = moment.replace(tzinfo=timezone.utc)
     return round(moment.timestamp() * 1000) * 1000
 
-def insert_message(chat_id, sender_id, content, message_id, sent_at, message_type="text"):
+def insert_message(chat_id, sender_id, content, message_id, sent_at, reply_to=None):
     # Written "as of" sent_at. When the outbox relay repeats this insert, it can't overwrite a later change.
     # Columns without a value are left out: writing a null would store a tombstone in every message
+    values = {"chat_id": chat_id, "sent_at": sent_at, "message_id": message_id, "sender_id": sender_id,
+              "content": content, "message_type": "text", "status": "SENT"}
+    if reply_to is not None:
+        values["reply_to_sent_at"], values["reply_to_id"] = reply_to
     get_cassandra_session().execute(
-        "INSERT INTO messages (chat_id, sent_at, message_id, sender_id, content, message_type, status) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s) USING TIMESTAMP %s",
-        (chat_id, sent_at, message_id, sender_id, content, message_type, "SENT", _write_time(sent_at))
+        f"INSERT INTO messages ({', '.join(values)}) VALUES ({', '.join(['%s']*len(values))}) USING TIMESTAMP %s",
+        (*values.values(), _write_time(sent_at))
     )
 
 def _change_message(chat_id, message_id, sent_at, changed_at, **columns):
@@ -119,16 +134,31 @@ def get_chat_history(chat_id, limit=50, since=None, before=None, before_id=None)
     )
     return list(rows)
 
-def get_messages(chat_id, keys):
-    """Several messages of one chat, by (sent_at, message_id)."""
+def _select_by_message(table, chat_id, keys):
     if not keys:
         return []
     places = ", ".join(["(%s, %s)"]*len(keys))
     rows = get_cassandra_session().execute(
-        f"SELECT * FROM messages WHERE chat_id=%s AND (sent_at, message_id) IN ({places})",
+        f"SELECT * FROM {table} WHERE chat_id=%s AND (sent_at, message_id) IN ({places})",
         (chat_id, *[part for key in keys for part in key])
     )
     return list(rows)
+
+def get_messages(chat_id, keys):
+    """Several messages of one chat, by (sent_at, message_id)."""
+    return _select_by_message("messages", chat_id, keys)
+
+def get_reactions(chat_id, keys):
+    """All reactions to these messages."""
+    return [row for row in _select_by_message("reactions", chat_id, keys) if row.emoji]
+
+def set_reaction(chat_id, message_id, sent_at, user_id, emoji, reacted_at):
+    # Taking a reaction back stores "". Deleting the row would leave a tombstone that every later read of
+    # this part of the chat has to step over
+    get_cassandra_session().execute(
+        "INSERT INTO reactions (chat_id, sent_at, message_id, user_id, emoji) VALUES (%s,%s,%s,%s,%s) USING TIMESTAMP %s",
+        (chat_id, sent_at, message_id, user_id, emoji or "", _write_time(reacted_at))
+    )
 
 def append_to_log(chat_id, sent_at, event_id, sender_id, kind, payload):
     get_cassandra_session().execute(

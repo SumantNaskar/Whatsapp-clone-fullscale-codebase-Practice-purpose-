@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.cassandra_db import LOG_RETENTION, get_messages, read_log
 from app.connection_manager import manager
 from app.database import SessionLocal
-from app.events import envelope, subject
+from app.events import envelope, show_messages, subject, utc
 from app.models import ChannelSubscriber, ChatMember
 
 PAGE_SIZE = 200
@@ -25,15 +25,12 @@ PAGE_SIZE = 200
 # before its position closes that gap. The device ignores the repeats, by event_id
 OVERLAP = timedelta(seconds=10)
 
-def _utc(value:datetime):
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-
 def readable_chats(db:Session, user_id:int):
     """Every chat and channel this user can read, and since when."""
     chats = {}
     for table in (ChatMember, ChannelSubscriber):
         for chat_id, joined in db.query(table.chat_id, table.created_at).filter(table.user_id == user_id):
-            chats[chat_id] = _utc(joined)
+            chats[chat_id] = utc(joined)
     return chats
 
 def _load_chats(user_id:int):
@@ -46,14 +43,14 @@ def _load_page(chat_id:int, start:datetime, after_id):
     events = [{"kind": e.kind, "chat_id": chat_id, "message_id": e.event_id, "sender_id": e.sender_id,
                "sent_at": e.sent_at, "payload": json.loads(e.payload)} for e in log]
     keys = {subject(event) for event in events} - {None}
-    rows = {row.message_id: row for row in get_messages(chat_id, list(keys))}
+    messages = show_messages(chat_id, get_messages(chat_id, list(keys)))
 
     envelopes = []
     for event in events:
         key = subject(event)
-        row = rows.get(key[1]) if key else None
-        if row is not None or key is None:
-            envelopes.append(envelope(event, row))
+        message = messages.get(key[1]) if key else None
+        if message is not None or key is None:
+            envelopes.append(envelope(event, message))
     end = (log[-1].sent_at, log[-1].event_id) if len(log) == PAGE_SIZE else None
     return envelopes, end
 
@@ -64,11 +61,11 @@ async def catch_up(user_id:int, device_id:str, websocket, cursors:dict):
 
     for chat_id, joined in chats.items():
         cursor = cursors.get(chat_id)
-        if cursor is None or _utc(cursor) < oldest_kept:
+        if cursor is None or utc(cursor) < oldest_kept:
             # New to this device, or away for longer than the log goes back: it should load the history
             reload.append(chat_id)
             continue
-        position = (max(_utc(cursor)-OVERLAP, joined), None)
+        position = (max(utc(cursor)-OVERLAP, joined), None)
         while position:
             envelopes, position = await asyncio.to_thread(_load_page, chat_id, *position)
             for item in envelopes:
