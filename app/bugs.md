@@ -66,3 +66,6 @@
 [x] cassandra_db.py: every message stored a null media_url, and Cassandra keeps a tombstone for each null. Now empty columns are left out. Writing nothing versus writing null.
 [x] websocket.py: an error didn't say which message it was about, so a client that had sent several couldn't tell. Correlating replies with requests.
 [x] outbox.py: an edit that was accepted just as its message was deleted was ignored, but its text stayed in the outbox for a week. Finding every copy.
+[x] cassandra_db.py: one status per message can't say who in a group has read it, so the first reader turned it blue for all. Now two marks per member. Modelling the question you need to answer.
+[x] websocket.py: two receipts at the same moment both read the old status, and the late DELIVERED could still replace READ. Now the database takes the maximum. Read-modify-write races.
+[x] tests/test_delivery.py: a failed check left consumers running, so the test run never ended instead of reporting the failure. Cleaning up on every path.

@@ -14,6 +14,7 @@ from app.schemas import UserCreate, UserLogin, ChatCreate, ChannelCreate, Token,
 from app.auth import hash_password, verify_password, create_access_token, get_current_user
 from app.connection_manager import manager
 from app.cassandra_db import get_chat_history as cassandra_get_history, get_message
+from app.receipts import message_info, show_receipts
 from app.events import show_messages, utc
 from app.media import generate_upload_url, generate_download_url, ensure_bucket_exists
 from app.outbox import add_event
@@ -130,6 +131,13 @@ def readable_since(db:Session, chat_id:int, user:User):
         return None
     raise HTTPException(status_code=403, detail="Not a member of this chat")
 
+def find_readable(db:Session, chat_id:int, message_id:uuid.UUID, sent_at:datetime, user:User):
+    since = readable_since(db, chat_id, user)
+    row = get_message(chat_id, message_id, sent_at)
+    if row is None or (since and utc(row.sent_at) < utc(since)):
+        raise HTTPException(status_code=404, detail="No such message")
+    return row
+
 @router.get("/chats/{chat_id}/messages")
 def get_chat_history(chat_id:int, limit:int=Query(50, ge=1, le=200),
                      before:datetime=None, before_id:uuid.UUID=None,
@@ -141,17 +149,33 @@ def get_chat_history(chat_id:int, limit:int=Query(50, ge=1, le=200),
     since = readable_since(db, chat_id, current_user)
     rows = cassandra_get_history(chat_id, limit=limit, since=since, before=before, before_id=before_id)
     messages = show_messages(chat_id, rows)
-    return [{**messages[r.message_id], "status": r.status} for r in reversed(rows)]
+    return [messages[r.message_id] for r in reversed(rows)]
 
 @router.get("/chats/{chat_id}/messages/{message_id}")
 def get_one_message(chat_id:int, message_id:uuid.UUID, sent_at:datetime,
                     current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
     """For showing the original of a reply that is further back than the app has loaded."""
-    since = readable_since(db, chat_id, current_user)
-    row = get_message(chat_id, message_id, sent_at)
-    if row is None or (since and utc(row.sent_at) < utc(since)):
-        raise HTTPException(status_code=404, detail="No such message")
+    row = find_readable(db, chat_id, message_id, sent_at, current_user)
     return show_messages(chat_id, [row])[message_id]
+
+def members_since(db:Session, chat_id:int, user:User):
+    """When each member joined. Channels have no receipts, so their subscribers are refused."""
+    joined = {m.user_id: m.created_at for m in db.query(ChatMember).filter(ChatMember.chat_id == chat_id)}
+    if user.id not in joined:
+        raise HTTPException(status_code=403, detail="Not a member of this chat")
+    return joined
+
+@router.get("/chats/{chat_id}/receipts")
+def get_chat_receipts(chat_id:int, current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
+    """How far each member has got. Members who haven't received anything yet are missing."""
+    return show_receipts(chat_id, members_since(db, chat_id, current_user))
+
+@router.get("/chats/{chat_id}/messages/{message_id}/receipts")
+def get_message_receipts(chat_id:int, message_id:uuid.UUID, sent_at:datetime,
+                         current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
+    """Who has read one message, who has only received it, and who is still waiting for it."""
+    joined = members_since(db, chat_id, current_user)
+    return message_info(find_readable(db, chat_id, message_id, sent_at, current_user), joined)
 
 @router.get("/users/{user_id}/presence")
 async def get_presence(user_id:int, current_user:User=Depends(get_current_user)):

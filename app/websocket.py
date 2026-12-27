@@ -12,9 +12,10 @@ from app.database import SessionLocal
 from app.models import ChatMember
 from app.auth import get_current_user_ws_token
 from app.connection_manager import manager
-from app.cassandra_db import update_message_status, get_message
+from app.cassandra_db import get_message
 from app.events import utc_iso
 from app.outbox import enqueue, enqueue_message, find_waiting_message
+from app.receipts import record_receipt
 from app.schemas import ClientEnvelope, DeleteIn, EditIn, MessageIn, PingIn, ReactionIn, ReceiptIn, SyncIn, TypingIn
 from app.sync import catch_up
 
@@ -143,22 +144,15 @@ async def acknowledge(websocket:WebSocket, envelope, result:dict):
     })
 
 async def handle_receipt(user_id:int, envelope:ReceiptIn):
-    # Read first: a Cassandra UPDATE creates the row if it doesn't exist
-    message = await asyncio.to_thread(get_message, envelope.chat_id, envelope.msg_id, envelope.sent_at)
-    if message is None or message.sender_id == user_id:
-        return
-    # Receipts can arrive out of order, and a late DELIVERED mustn't undo a READ
-    if message.status == "READ":
-        return
-
-    await asyncio.to_thread(
-        update_message_status, envelope.chat_id, envelope.msg_id, envelope.sent_at, envelope.status
+    authors = await asyncio.to_thread(
+        record_receipt, envelope.chat_id, user_id, envelope.status, envelope.msg_id, envelope.sent_at
     )
-    await manager.send_to_user(message.sender_id, {
-        "type": "STATUS_UPDATE",
-        "msg_id": str(envelope.msg_id),
-        "status": envelope.status
-    })
+    # Not stored as events: a missed one is made good by the next, or by the marks that SYNC sends
+    for author_id in authors:
+        await manager.send_to_user(author_id, {
+            "type": "RECEIPT", "chat_id": envelope.chat_id, "user_id": user_id, "status": envelope.status,
+            "upto": {"msg_id": str(envelope.msg_id), "sent_at": utc_iso(envelope.sent_at)}
+        })
 
 async def handle_typing(user_id:int, envelope:TypingIn, member_ids:set):
     # Never stored: a lost typing notice doesn't matter

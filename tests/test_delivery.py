@@ -3,10 +3,11 @@ import asyncio
 import json
 import signal
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import pytest
 from confluent_kafka import Consumer, Producer, TopicPartition
-from app import config, kafka_consumer, kafka_fanout_consumer, models, offline_push_consumer, outbox
+from app import cassandra_db, config, kafka_consumer, kafka_fanout_consumer, models, offline_push_consumer, outbox
 from app.connection_manager import ConnectionManager
 from tests.conftest import wait_for, ws_url
 
@@ -18,6 +19,18 @@ def raw_event(message_id=None):
 def no_backoff(monkeypatch):
     real_sleep = asyncio.sleep
     monkeypatch.setattr(kafka_consumer.asyncio, "sleep", lambda s: real_sleep(min(s, 0.02)))
+
+@contextmanager
+def running(client, *handlers):
+    """Consume in the background. Stops at the end even if the test failed, which would otherwise never finish."""
+    tasks = [client.portal.start_task_soon(kafka_consumer.consume, f"{handler.__module__}-{uuid.uuid4().hex}", handler)
+             for handler in handlers]
+    try:
+        yield
+        assert not any(task.done() for task in tasks)
+    finally:
+        for task in tasks:
+            task.cancel()
 
 def test_types_are_restored_from_json():
     event = kafka_consumer.parse_event(raw_event())
@@ -89,38 +102,34 @@ def test_a_message_from_alice_to_bob(client, sessions, cassandra, redis, monkeyp
     with sessions() as db:
         db.add(models.PushToken(user_id=2, device_id="phone", platform="android", push_token="bobs-token"))
         db.commit()
-    consumers = [
-        client.portal.start_task_soon(kafka_consumer.consume, "fan-out-"+uuid.uuid4().hex, kafka_fanout_consumer.handle_event),
-        client.portal.start_task_soon(kafka_consumer.consume, "push-"+uuid.uuid4().hex, offline_push_consumer.handle_event),
-    ]
     def relay():
         with sessions() as db:
             return outbox.relay_batch(db)
 
-    with client.websocket_connect(ws_url(1)) as alice:
-        with client.websocket_connect(ws_url(2)) as bob:
-            alice.send_json({"type": "MESSAGE", "chat_id": 1, "content": "hello", "client_msg_id": "m1"})
-            ack = alice.receive_json()
-            assert ack["type"] == "ACK" and relay() == (1, 1)
-            received = bob.receive_json()
-            assert received["type"] == "MESSAGE" and received["content"] == "hello"
-            assert received["message_id"] == ack["msg_id"]
+    with running(client, kafka_fanout_consumer.handle_event, offline_push_consumer.handle_event):
+        with client.websocket_connect(ws_url(1)) as alice:
+            with client.websocket_connect(ws_url(2)) as bob:
+                alice.send_json({"type": "MESSAGE", "chat_id": 1, "content": "hello", "client_msg_id": "m1"})
+                ack = alice.receive_json()
+                assert ack["type"] == "ACK" and relay() == (1, 1)
+                received = bob.receive_json()
+                assert received["type"] == "MESSAGE" and received["content"] == "hello"
+                assert received["message_id"] == ack["msg_id"]
 
-            receipt = {"type": "RECEIPT", "chat_id": 1, "msg_id": received["message_id"], "sent_at": received["sent_at"]}
-            for status in ("READ", "DELIVERED"):  # the late DELIVERED is ignored
-                bob.send_json({**receipt, "status": status})
-            assert alice.receive_json()["status"] == "READ"
-            bob.send_json({**receipt, "msg_id": str(uuid.uuid4()), "status": "READ"})  # unknown message
-            bob.send_json({"type": "PING"})
-            bob.receive_json()
-            assert [cassandra._row(r).status for r in cassandra.rows.values()] == ["READ"]
-            assert wait_for(lambda: redis.keys("processed:push-*")) and pushes == []
+                receipt = {"type": "RECEIPT", "chat_id": 1, "msg_id": received["message_id"], "sent_at": received["sent_at"]}
+                for status in ("READ", "DELIVERED"):  # the late DELIVERED is ignored
+                    bob.send_json({**receipt, "status": status})
+                told = alice.receive_json()
+                assert (told["type"], told["user_id"], told["status"]) == ("RECEIPT", 2, "READ")
+                bob.send_json({**receipt, "msg_id": str(uuid.uuid4()), "status": "READ"})  # unknown message
+                bob.send_json({"type": "PING"})
+                bob.receive_json()
+                (marks,) = cassandra_db.get_receipts(1)
+                assert str(marks.read_id) == str(marks.delivered_id) == received["message_id"]
+                assert wait_for(lambda: redis.keys("processed:app.offline_push_consumer-*")) and pushes == []
 
-        assert wait_for(lambda: not redis.keys("conn:2:*"))
-        alice.send_json({"type": "MESSAGE", "chat_id": 1, "content": "are you there?"})
-        alice.receive_json()
-        relay()
-        assert wait_for(lambda: pushes) and pushes[0]["device_token"] == "bobs-token"
-    for consumer in consumers:
-        assert not consumer.done()
-        consumer.cancel()
+            assert wait_for(lambda: not redis.keys("conn:2:*"))
+            alice.send_json({"type": "MESSAGE", "chat_id": 1, "content": "are you there?"})
+            alice.receive_json()
+            relay()
+            assert wait_for(lambda: pushes) and pushes[0]["device_token"] == "bobs-token"

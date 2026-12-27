@@ -4,17 +4,19 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 TYPES = {"chat_id": int, "sender_id": int, "user_id": int, "message_id": uuid.UUID, "event_id": uuid.UUID,
-         "sent_at": datetime, "status": str, "content": str}
+         "sent_at": datetime, "content": str}
 
 # Each table's partition key and clustering columns, and which of them are sorted in descending order
 TABLES = {
     "messages": (("chat_id", "sent_at", "message_id"), ("sent_at", "message_id")),
     "reactions": (("chat_id", "sent_at", "message_id", "user_id"), ("sent_at", "message_id")),
+    "receipts": (("chat_id", "user_id"), ()),
     "chat_log": (("chat_id", "sent_at", "event_id"), ()),
 }
 
 # Columns that may be missing from a row. Cassandra returns null for them
-OPTIONAL = ("edited_at", "deleted_at", "reply_to_id", "reply_to_sent_at")
+OPTIONAL = ("edited_at", "deleted_at", "reply_to_id", "reply_to_sent_at",
+            "delivered_id", "delivered_sent_at", "read_id", "read_sent_at")
 
 def _stored(value):
     """What Cassandra keeps: times have milliseconds, and come back in UTC but without saying so."""

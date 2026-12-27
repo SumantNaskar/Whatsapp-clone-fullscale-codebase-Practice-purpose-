@@ -78,7 +78,7 @@ sequenceDiagram
     K->>F: event
     F->>C: read message
     F->>B: MESSAGE
-    B-->>A: RECEIPT becomes STATUS_UPDATE
+    B-->>A: RECEIPT (read up to here)
 ```
 
 The **ACK is a promise**: "this is stored, and you can forget about it". So it's sent after the
@@ -155,13 +155,12 @@ as doing it once.
 can both see "no". A unique constraint can't be raced, so the code catches `IntegrityError`.
 Registering a username works the same way.
 
-**A subtle one: last write wins.** Suppose the relay inserts a message with status `SENT`, Bob
-reads it (`READ`), and then the relay crashes and repeats its insert. Would that reset the status
-to `SENT`? Cassandra keeps whichever write has the newest *timestamp*, not the one that arrived
-last. The insert is therefore stamped with the time the message was sent, so a repeat always loses
-to the receipt.
+**A subtle one: last write wins.** Suppose the relay inserts a message, Alice edits it, and then the
+relay crashes and repeats its insert. Would that bring the old text back? Cassandra keeps whichever
+write has the newest *timestamp*, not the one that arrived last. The insert is therefore stamped with
+the time the message was sent, so a repeat always loses to the edit.
 
-**See it run:** `test_repeated_insert_does_not_undo_a_read_receipt` and
+**See it run:** `test_repeated_insert_does_not_undo_a_later_change` and
 `test_racing_retries_are_settled_by_the_unique_constraint`
 
 <details><summary><b>Check yourself:</b> can Bob still see a duplicate?</summary>
@@ -349,7 +348,7 @@ Consequences you can see in the code:
 - **Updating a row needs its whole key.** That's why a receipt carries `sent_at` as well as
   `msg_id`.
 - **`UPDATE` creates missing rows.** Cassandra doesn't look before it writes, so a receipt for an
-  unknown message would create a ghost row. `handle_receipt` reads first.
+  unknown message would be stored as if it existed. `record_receipt` reads first.
 - **Ids carry time.** Message ids are TimeUUIDs, so two messages in the same millisecond still have
   an order. A random `uuid4` would shuffle them.
 
@@ -535,23 +534,22 @@ behind (Cassandra), and presence is only ever a good guess (Redis).
 
 Good next exercises, roughly easiest first:
 
-1. **Group receipts.** One `status` per message can't say who has read it. What should the key be?
-2. **Dead letters.** Malformed events are only logged. Send them to a second topic.
-3. **Observability.** `print` isn't enough. Measure the outbox's oldest unpublished row and the
+1. **Dead letters.** Malformed events are only logged. Send them to a second topic.
+2. **Observability.** `print` isn't enough. Measure the outbox's oldest unpublished row and the
    consumer lag, and pass one id through every step.
-4. **Tokens in URLs.** The WebSocket token is in the query string, where logs can record it. Send it
+3. **Tokens in URLs.** The WebSocket token is in the query string, where logs can record it. Send it
    as the first message instead.
-5. **Schema changes.** `app/migrations.py` runs a list of steps in order. Replace it with Alembic, and find out
+4. **Schema changes.** `app/migrations.py` runs a list of steps in order. Replace it with Alembic, and find out
    what that adds.
-6. **Atomic cleanup.** `disconnect` reads a Redis key and then deletes it. Make that one step with a
+5. **Atomic cleanup.** `disconnect` reads a Redis key and then deletes it. Make that one step with a
    Lua script.
-7. **Big groups.** Channels are split into batches, but groups aren't. Could a group with 10,000
+6. **Big groups.** Channels are split into batches, but groups aren't. Could a group with 10,000
    members use the same worker? What would happen to the order of messages?
-8. **Real end-to-end encryption.** Connect `app/encryption.py` to the message flow. What can the push
+7. **Real end-to-end encryption.** Connect `app/encryption.py` to the message flow. What can the push
    notification say then?
-9. **More than one node.** Everything runs with a replication factor of 1. Try three Kafka brokers
+8. **More than one node.** Everything runs with a replication factor of 1. Try three Kafka brokers
     and stop one.
-10. **Garbage collector pauses.** A gateway with 25,000 sockets sometimes freezes for 2 seconds. Run
+9. **Garbage collector pauses.** A gateway with 25,000 sockets sometimes freezes for 2 seconds. Run
     four gateways instead of two and measure again.
 ## 14. Glossary
 

@@ -88,7 +88,7 @@ async def main():
     check("Kafka", f"one event, at {place}, keyed by the chat id", len(found) == 1 and found[0][2] == str(chat_id))
 
     row = await asyncio.to_thread(get_message, chat_id, uuid.UUID(message_id), datetime.fromisoformat(ack["sent_at"]))
-    check("Cassandra", f"stored with status {row.status if row else None}",
+    check("Cassandra", "the message is stored",
           row is not None and row.content == text and row.sender_id == alice["user_id"])
     await redis_client.aclose()
 

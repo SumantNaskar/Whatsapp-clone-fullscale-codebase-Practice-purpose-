@@ -17,6 +17,7 @@ from app.connection_manager import manager
 from app.database import SessionLocal
 from app.events import envelope, show_messages, subject, utc
 from app.models import ChannelSubscriber, ChatMember
+from app.receipts import show_receipts
 
 PAGE_SIZE = 200
 
@@ -54,6 +55,11 @@ def _load_page(chat_id:int, start:datetime, after_id):
     end = (log[-1].sent_at, log[-1].event_id) if len(log) == PAGE_SIZE else None
     return envelopes, end
 
+def _load_receipts(chat_id:int):
+    with SessionLocal() as db:
+        members = {user_id for user_id, in db.query(ChatMember.user_id).filter(ChatMember.chat_id == chat_id)}
+    return show_receipts(chat_id, members)
+
 async def catch_up(user_id:int, device_id:str, websocket, cursors:dict):
     chats = await asyncio.to_thread(_load_chats, user_id)
     oldest_kept = datetime.now(timezone.utc) - LOG_RETENTION
@@ -72,6 +78,10 @@ async def catch_up(user_id:int, device_id:str, websocket, cursors:dict):
                 await websocket.send_json(item)
             # This can outlast the registration, and the client's PINGs wait behind it
             await manager.heartbeat(user_id, device_id)
+        # Receipts aren't in the log. Only the latest marks matter, so they are simply sent again
+        receipts = await asyncio.to_thread(_load_receipts, chat_id)
+        if receipts:
+            await websocket.send_json({"type": "RECEIPTS", "chat_id": chat_id, "receipts": receipts})
 
     # Until this arrives, live events may be ahead of missed ones, so the device mustn't move its
     # positions forward. If the connection breaks before that, it asks again from the old ones

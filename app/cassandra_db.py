@@ -20,7 +20,6 @@ SCHEMA = [
            content       text,
            message_type  text,
            media_url     text,
-           status        text,
            PRIMARY KEY   ((chat_id), sent_at, message_id)
        ) WITH CLUSTERING ORDER BY (sent_at DESC, message_id DESC)""",
     f"""CREATE TABLE IF NOT EXISTS chat_log(
@@ -47,7 +46,20 @@ SCHEMA = [
            emoji         text,
            PRIMARY KEY   ((chat_id), sent_at, message_id, user_id)
        ) WITH CLUSTERING ORDER BY (sent_at DESC, message_id DESC, user_id ASC)""",
+    # How far each member has got, one row each. "Read up to here" covers every earlier message
+    """CREATE TABLE IF NOT EXISTS receipts(
+           chat_id            int,
+           user_id            int,
+           delivered_id       uuid,
+           delivered_sent_at  timestamp,
+           read_id            uuid,
+           read_sent_at       timestamp,
+           PRIMARY KEY        ((chat_id), user_id)
+       )""",
 ]
+
+# TimeUUIDs count from 1582, in tenths of a microsecond. This is 1970 on that scale
+UUID_EPOCH = 0x01b21dd213814000
 
 _session = None
 
@@ -87,7 +99,7 @@ def insert_message(chat_id, sender_id, content, message_id, sent_at, reply_to=No
     # Written "as of" sent_at. When the outbox relay repeats this insert, it can't overwrite a later change.
     # Columns without a value are left out: writing a null would store a tombstone in every message
     values = {"chat_id": chat_id, "sent_at": sent_at, "message_id": message_id, "sender_id": sender_id,
-              "content": content, "message_type": "text", "status": "SENT"}
+              "content": content, "message_type": "text"}
     if reply_to is not None:
         values["reply_to_sent_at"], values["reply_to_id"] = reply_to
     get_cassandra_session().execute(
@@ -186,7 +198,25 @@ def get_message(chat_id, message_id, sent_at):
 
     return next(iter(rows), None)
 
-def update_message_status(chat_id, message_id, sent_at, new_status):
-    session = get_cassandra_session()
-    session.execute("UPDATE messages SET status=%s WHERE chat_id=%s AND message_id=%s AND sent_at=%s",
-                    (new_status, chat_id, message_id, sent_at))
+def message_position(message_id):
+    """Where a message stands in its chat, in microseconds. Its id contains the time it was sent."""
+    return (message_id.time - UUID_EPOCH) // 10
+
+def advance_receipt(chat_id, user_id, status, message_id, sent_at):
+    """Move a member's mark forward. It never moves back, in whatever order the calls arrive.
+
+    The write timestamp is normally the time of writing. Here it's the message's position, so "the newest
+    write wins" becomes "the furthest position wins"."""
+    # Whoever has read a message has also received it
+    marks = ("delivered", "read") if status == "READ" else ("delivered",)
+    get_cassandra_session().execute(
+        "UPDATE receipts USING TIMESTAMP %s SET "+", ".join(f"{mark}_id=%s, {mark}_sent_at=%s" for mark in marks)
+        +" WHERE chat_id=%s AND user_id=%s",
+        (message_position(message_id), *(message_id, sent_at)*len(marks), chat_id, user_id)
+    )
+
+def get_receipts(chat_id, user_id=None):
+    if user_id is None:
+        return list(get_cassandra_session().execute("SELECT * FROM receipts WHERE chat_id=%s", (chat_id,)))
+    return list(get_cassandra_session().execute(
+        "SELECT * FROM receipts WHERE chat_id=%s AND user_id=%s", (chat_id, user_id)))

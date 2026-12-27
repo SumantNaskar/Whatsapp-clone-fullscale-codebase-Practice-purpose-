@@ -63,7 +63,9 @@ async def main(alice_url:str, bob_url:str):
         await receive(a, "alice")
 
     history = httpx.get(f"{alice_url}/chats/{chat_id}/messages", headers=headers).json()
-    print(f"\n6. History from Cassandra: {len(history)} message, status {history[0]['status']}")
+    marks = httpx.get(f"{alice_url}/chats/{chat_id}/receipts", headers=headers).json()
+    read = marks[0]["read_upto"]["msg_id"] == history[-1]["message_id"]
+    print(f"\n6. History from Cassandra: {len(history)} message, read by Bob: {read}")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

@@ -298,6 +298,41 @@ async def replies_and_reactions():
         history = {m["message_id"]: m for m in await alice.api("GET", f"/chats/{group}/messages")}
         check("four at once and a removal leave only Alice's", history[question["msg_id"]]["reactions"] == {"🍕": [alice.id]})
 
+@feature
+async def group_receipts():
+    alice, bob, carol, dave = await new_people("alice", "bob", "carol", "dave")
+    group = await new_chat(alice, bob, carol, dave, title="Trip")
+    async def receipt(person, message, status):
+        await person.socket.send(json.dumps({"type": "RECEIPT", "chat_id": group, "msg_id": message["msg_id"],
+                                             "sent_at": message["sent_at"], "status": status}))
+    async def info(message):
+        return await alice.api("GET", f"/chats/{group}/messages/{message['msg_id']}/receipts",
+                               params={"sent_at": message["sent_at"]})
+    async with alice, bob, carol:
+        first = await alice.say(group, unique("one"))
+        second = await carol.say(group, unique("two"))
+        third = await alice.say(group, unique("three"))
+        await bob.got("MESSAGE", message_id=third["msg_id"])
+        await carol.got("MESSAGE", message_id=third["msg_id"])
+        await receipt(bob, third, "READ")
+        await receipt(carol, first, "DELIVERED")
+        check("one receipt tells every author it covers", all(await asyncio.gather(
+            *[p.got("RECEIPT", user_id=bob.id, status="READ") for p in (alice, carol)])))
+        await alice.got("RECEIPT", user_id=carol.id)
+        check("Alice sees who read, received, and still lacks her message",
+              await info(first) == {"read": [bob.id], "delivered": [carol.id], "waiting": [dave.id]})
+        check("a later message has its own answer",
+              await info(third) == {"read": [bob.id], "delivered": [], "waiting": [carol.id, dave.id]})
+        await asyncio.gather(*[receipt(carol, m, s) for m in (third, first, second) for s in ("READ", "DELIVERED")])
+        await alice.got("RECEIPT", user_id=carol.id, status="READ")
+        await asyncio.sleep(1)
+        check("receipts in a random order never move a mark back", (await info(third))["read"] == [bob.id, carol.id])
+    async with bob:
+        bob.positions[group] = third["sent_at"]
+        await bob.sync()
+        marks = await bob.got("RECEIPTS", chat_id=group)
+        check("after a break, SYNC brings the marks", {m["user_id"] for m in marks["receipts"]} == {bob.id, carol.id})
+
 # ---------------------------------------------------------------------------------------------------
 
 async def main(wanted:list):

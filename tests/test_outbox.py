@@ -79,13 +79,13 @@ def test_racing_retries_are_settled_by_the_unique_constraint(sessions, monkeypat
     monkeypatch.setattr(outbox, "_find_duplicate", misses_once)
     assert enqueue(sessions, client_msg_id="abc")["message_id"] == first["message_id"]
 
-def test_repeated_insert_does_not_undo_a_read_receipt(cassandra):
+def test_repeated_insert_does_not_undo_a_later_change(cassandra):
     sent_at = datetime.now(timezone.utc) - timedelta(seconds=5)
     message = (1, 1, "hi", UUID(int=1), sent_at)
     cassandra_db.insert_message(*message)
-    cassandra_db.update_message_status(1, UUID(int=1), sent_at, "READ")
+    cassandra_db.edit_message(1, UUID(int=1), sent_at, "hello", datetime.now(timezone.utc))
     cassandra_db.insert_message(*message)
-    assert cassandra_db.get_message(1, UUID(int=1), sent_at).status == "READ"
+    assert cassandra_db.get_message(1, UUID(int=1), sent_at).content == "hello"
 
 def test_ids_sort_by_time(sessions):
     ids = [enqueue(sessions)["message_id"] for _ in range(20)]

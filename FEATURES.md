@@ -16,7 +16,7 @@ has a chapter in [docs/core-features.md](docs/core-features.md). Every ticked fe
 ## Messages
 - [x] **6. Edit and delete for everyone.** *Tombstones and state transfer*
 - [x] **7. Replies and reactions.** *Uniqueness by key design*
-- [ ] **8. Per-member read receipts.** *Watermarks that merge*
+- [x] **8. Per-member read receipts.** *Watermarks that merge*
 
 ## Safety
 - [ ] **9. Blocking a user.** *Checking at the time of effect*

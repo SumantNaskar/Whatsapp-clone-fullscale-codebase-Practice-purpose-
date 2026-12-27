@@ -122,6 +122,8 @@ class ReactionIn(AboutMessage):
         return value
 
 class ReceiptIn(BaseModel):
+    """Covers this message and every earlier one in the chat, so send it only once those have arrived too:
+    after SYNC_DONE, and for the last message rather than for each."""
     type: Literal["RECEIPT"]
     chat_id: int
     msg_id: UUID

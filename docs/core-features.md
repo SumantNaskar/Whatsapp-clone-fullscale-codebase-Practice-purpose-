@@ -533,3 +533,71 @@ once, then a removal, and reads back what is left.
 *Idempotence Is Not a Medical Condition* (2012). OWASP, *Insecure Direct Object Reference Prevention Cheat Sheet*.
 
 ---
+
+## 8. Read receipts per member: marks that merge
+
+**Problem.** Each message had a single `status`. In a group of 200, "read" by whom? The direct answer is a row for every
+message and member. For 1,000 messages that is 200,000 rows, each written twice. Worse, receipts arrive late, repeated and
+in any order, from several devices through several gateways, and a late "delivered" must not undo a "read".
+
+**Definitions.** A *watermark* is a position with the promise "everything up to here is done". A function *merges* two values
+into one. If merging is commutative (`a∨b = b∨a`), associative (`(a∨b)∨c = a∨(b∨c)`) and idempotent (`a∨a = a`), then the
+result depends only on *which* values were merged, and not on their order or repetition. Taking the maximum has all three
+properties.
+
+**Design.** People read a chat from top to bottom, so one position says it all:
+
+| Stored | Rows for 200 members and 1,000 messages |
+|---|---|
+| A status per member and message | 200,000 |
+| Two marks per member, "delivered up to" and "read up to" | 200 |
+
+The question "who has read message *m*?" is then answered by comparing: everyone whose mark is at *m* or further. See
+`message_info` in `app/receipts.py`.
+
+**Getting a maximum out of Cassandra.** Cassandra has no "store the larger one". It has "the newest write timestamp wins",
+which is also a maximum, only over *time*. Normally that timestamp is the clock. But it is just a number that we may
+choose, so `advance_receipt` passes the *message's position*:
+
+```sql
+UPDATE receipts USING TIMESTAMP <position of the message> SET read_id = ...
+```
+
+Now "the newest write wins" means "the furthest position wins". There is no read before the write, no lock, and no race. A
+receipt for message 3 that arrives after one for message 7 is simply an older write, and loses.
+
+**Why it holds.** Claim: *after any set of receipts has arrived, in any order and with any repetition, a member's mark is the
+furthest position among them*. Each write carries its position as timestamp. Cassandra keeps the largest timestamp, and
+taking the largest is commutative, associative and idempotent. `test_any_order_and_any_repetition_give_the_same_marks` tries
+all 120 orders of five receipts.
+
+One tie remains to be excluded: two different messages with the same position. The position comes from the message's id, which
+contains the time of sending in microseconds. If two do share one, Cassandra picks the same winner on every replica, so
+everybody still agrees.
+
+**What the promise demands of the client.** A mark covers *everything* before it. A phone that catches up while new messages
+arrive live must not acknowledge the live ones first, or it claims to have received messages still on their way. It
+therefore sends receipts only after `SYNC_DONE`, the same rule as for positions in chapter 5. A watermark is only as true as the
+claim "I have everything before this".
+
+**Whom to tell.** If Bob jumps from message 3 to message 9, everybody who wrote one of 4 to 9 gets a tick. So `record_receipt`
+reads the messages between the old mark and the new one, and tells their authors. The old mark may be out of date
+if two receipts race. Then somebody is told twice, which merges to the same result.
+
+**Cost.** We can no longer express "read message 9 but not 8". And receipts aren't logged as events, so a connected client can
+miss one if Redis hiccups. The next receipt, or the marks sent at the next `SYNC`, repair it. Losing information that will be
+repeated soon is cheaper than guaranteeing its delivery.
+
+**Evidence.** `tests/test_receipts.py`. `python -m scripts.check_features receipts` sends six receipts at once through a real
+gateway and Cassandra.
+
+**Exercises.**
+1. Two people tap "read" on two phones with clocks an hour apart. Why does that not matter here, although it did in chapter 6?
+2. Users ask for "mark as unread". Why does it break the proof, and which property is lost? Design it anyway.
+3. A gateway with a slow clock accepts a message, so that its position is *before* Bob's mark. What does Alice see, and is it
+   true? Which assumption from chapter 5 returns here?
+
+**Further reading.** Shapiro et al. (2011), as above: our marks are their "max register", a state-based CRDT. Akidau et al., *The
+Dataflow Model* (2015), where watermarks organise stream processing.
+
+---
