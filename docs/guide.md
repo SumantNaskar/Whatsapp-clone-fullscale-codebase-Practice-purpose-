@@ -260,6 +260,51 @@ history, and he never finds out that he missed it.
 **See it run:** `test_reconnecting_replaces_the_old_socket` and
 `test_socket_is_registered_before_it_is_accepted` in `tests/test_gateway.py`
 
+### One post, 50,000 readers
+
+A **channel** has one owner who posts, and any number of subscribers. Fan-out as described above does
+a few Redis calls per person. For 50,000 people that takes long enough to hold up every chat behind
+it. This is **head-of-line blocking**: short jobs stuck behind a long one.
+
+```mermaid
+flowchart LR
+    K[[message-events]] --> F[Fan-out consumer]
+    F -->|ordinary chat: deliver now| GW[gateway-channel lane]
+    F -->|channel post: 50 small jobs| B[[channel-batches]]
+    B --> W[Channel worker]
+    W -->|1,000 people at a time| BL[gateway-bulk lane]
+    GW --> G[Gateway]
+    BL -->|50 sockets, then a pause| G
+```
+
+The post passes three places where it could block others, and each has its own fix:
+
+| Place | Fix | Code |
+|---|---|---|
+| Fan-out consumer | Doesn't deliver. It cuts the post into **ranges of user ids** and moves on | `split_post` in `app/channel_fanout.py` |
+| Redis channel | A second lane, so chats never queue behind batches. Separating work so one kind can't sink another is a **bulkhead** | `start_pubsub_listener` in `app/connection_manager.py` |
+| Gateway event loop | Writes to 50 sockets, then lets other work run. One stuck phone can't hold a chunk for more than a second | `_on_bulk_payload` |
+
+Batches also make failure cheap: a crashed worker repeats at most 1,000 deliveries, not 50,000. And
+`send_to_many` asks Redis about 1,000 people in three trips instead of thousands.
+
+**Little else had to change.** A channel is a chat whose only member is its owner. So "only the owner
+may post", the outbox, history and duplicate checks all work as they did. Subscribers live in their
+own table, because the chat code loads all members of a chat at once.
+
+Channel posts don't send push notifications, and subscribers' read receipts are refused: one
+`status` field can't describe 50,000 readers.
+
+**See it run:** `tests/test_channels.py`. Results for 50,000 are in the
+[README](../README.md#one-post-to-50000-subscribers).
+
+<details><summary><b>Check yourself:</b> why is a job a range of ids and not a list of 1,000 ids?</summary>
+
+A range is two numbers, so the job stays small. The worker also reads who is subscribed at that
+moment, so someone who has just left gets nothing. And finding the range edges is one query that
+returns 50 numbers instead of 50,000.
+</details>
+
 ## 7. Who is online? Detecting failure
 
 A process that crashes can't announce it. From outside, *crashed*, *slow* and *unreachable* look
@@ -331,6 +376,9 @@ the thread:
 - **Don't hold pooled resources while idle.** The original gateway kept one database session per
   socket. SQLAlchemy's pool allows 15 connections by default, so the 16th user would have hung.
   Sessions are now opened per operation.
+- **When a pool is empty, wait.** The Redis client raised an error instead. With 50,000 users, a rush
+  dropped sockets, and cleaning them up needed Redis too, which dropped more: a **cascading failure**
+  with 65,000 errors. `BlockingConnectionPool` makes callers wait for their turn.
 - **Two pools can deadlock.** A request needs a thread *and* a database connection. When 150 users
   reconnected at once, 15 requests held every connection and waited for a thread, while every thread
   waited for a connection. Nothing moved for 30 seconds. `get_db` now lets only 15 requests start,
@@ -453,6 +501,16 @@ Run `python -m scripts.failover_test`. Then remove one client duty at a time fro
 when that request finishes. If it's a WebSocket, that takes hours, so a healthy gateway sat empty.
 Health checks designed for short requests can misjudge long connections.
 
+### Lab 10: one post, many readers
+Run the channel test at a size that is comfortable for your computer, then the same post as a group:
+```powershell
+docker compose run --rm tools python -m scripts.channel_test --subscribers 5000 --posts 2
+docker compose run --rm tools python -m scripts.channel_test --subscribers 5000 --posts 2 --as-group
+```
+**Expect:** both reach everyone, but look at the other chats.
+**Then:** set `BULK_CHUNK` to `100_000` in `app/connection_manager.py` and run
+`python -m pytest tests/test_channels.py`. Which test objects, and why? Undo it afterwards.
+
 ## 12. What happens when each part fails
 
 | Down | Sending | Receiving live | Data lost? |
@@ -462,6 +520,7 @@ Health checks designed for short requests can misjudge long connections.
 | Cassandra | Works | Paused; history unavailable | No, rows wait |
 | Kafka | Works | Paused | No, rows wait |
 | Fan-out consumer | Works | Paused; up to 45 seconds more after a crash | No, offsets wait |
+| Channel worker | Works | Channel posts paused, chats normal | No, offsets wait |
 | Redis | Sockets can't connect | Stops | Live notices only |
 | One gateway | Its users reconnect | Its users reconnect | No |
 
@@ -487,11 +546,16 @@ Good next exercises, roughly easiest first:
 6. **Schema changes.** `create_all` adds tables but never alters them. Use Alembic.
 7. **Atomic cleanup.** `disconnect` reads a Redis key and then deletes it. Make that one step with a
    Lua script.
-8. **Big groups.** Fan-out does one Redis lookup per device. What happens with 10,000 members?
+8. **Big groups.** Channels are split into batches, but groups aren't. Could a group with 10,000
+   members use the same worker? What would happen to the order of messages?
 9. **Real end-to-end encryption.** Connect `app/encryption.py` to the message flow. What can the push
    notification say then?
 10. **More than one node.** Everything runs with a replication factor of 1. Try three Kafka brokers
     and stop one.
+11. **Garbage collector pauses.** A gateway with 25,000 sockets sometimes freezes for 2 seconds. Run
+    four gateways instead of two and measure again.
+12. **A missing index.** Every message looks up `chat_members` by `chat_id`, which has no index.
+    Measure the query with 100,000 rows, add the index, and measure again.
 
 ## 14. Glossary
 
@@ -500,10 +564,13 @@ Good next exercises, roughly easiest first:
 | ACK | The gateway's promise that a message is stored |
 | At least once | Never lost, sometimes repeated |
 | Backoff | Waiting longer after each failure |
+| Bulkhead | Keeping kinds of work apart, so that one can't hold up another |
+| Cascading failure | One failure that causes the next |
 | Consumer group | Consumers that share the work and one set of offsets |
 | Dual write | Updating two systems without a shared transaction |
 | Fan-out | Turning one message into one delivery per recipient |
 | Fencing check | Confirming you still own something before cleaning it up |
+| Head-of-line blocking | Short jobs waiting behind a long one |
 | Heartbeat | A regular "still here" signal |
 | Idempotent | Safe to repeat |
 | Last write wins | Conflicts are settled by the newest timestamp |

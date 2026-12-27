@@ -7,8 +7,8 @@ import base64
 import uuid
 
 from app.database import get_db
-from app.models import User, Chat, ChatMember, DeviceKey, PushToken
-from app.schemas import UserCreate, UserLogin, ChatCreate, Token, ChatOut
+from app.models import User, Chat, ChatMember, Channel, ChannelSubscriber, DeviceKey, PushToken
+from app.schemas import UserCreate, UserLogin, ChatCreate, ChannelCreate, Token, ChatOut
 from app.auth import hash_password, verify_password, create_access_token, get_current_user
 from app.connection_manager import manager
 from app.cassandra_db import get_chat_history as cassandra_get_history
@@ -70,13 +70,55 @@ def list_my_chats(current_user:User=Depends(get_current_user), db:Session=Depend
         .all()
     )
 
+@router.post("/channels", response_model=ChatOut, status_code=201)
+def create_channel(payload:ChannelCreate, current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
+    chat = Chat(is_group=True, title=payload.title)
+    db.add(chat)
+    db.flush()
+    db.add(Channel(chat_id=chat.id, owner_id=current_user.id))
+    db.add(ChatMember(chat_id=chat.id, user_id=current_user.id))
+    db.commit()
+    db.refresh(chat)
+    return chat
+
+@router.get("/channels", response_model=list[ChatOut])
+def list_subscribed_channels(current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
+    return (
+        db.query(Chat)
+        .join(ChannelSubscriber, Chat.id == ChannelSubscriber.chat_id)
+        .filter(ChannelSubscriber.user_id == current_user.id)
+        .all()
+    )
+
+@router.put("/channels/{chat_id}/subscription")
+def subscribe(chat_id:int, current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
+    channel = db.get(Channel, chat_id)
+    if not channel:
+        raise HTTPException(status_code=404, detail="No such channel")
+    if channel.owner_id == current_user.id:
+        raise HTTPException(status_code=400, detail="You own this channel")
+    db.add(ChannelSubscriber(chat_id=chat_id, user_id=current_user.id))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()  # Already subscribed, which is what they asked for
+    return {"status": "subscribed"}
+
+@router.delete("/channels/{chat_id}/subscription")
+def unsubscribe(chat_id:int, current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
+    db.query(ChannelSubscriber).filter(
+        ChannelSubscriber.chat_id == chat_id, ChannelSubscriber.user_id == current_user.id
+    ).delete()
+    db.commit()
+    return {"status": "unsubscribed"}
+
 @router.get("/chats/{chat_id}/messages")
 def get_chat_history(chat_id:int, limit:int=Query(50, ge=1, le=200),
                      current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
     membership = db.query(ChatMember).filter(
         ChatMember.chat_id == chat_id, ChatMember.user_id == current_user.id
     ).first()
-    if not membership:
+    if not membership and not db.get(ChannelSubscriber, (chat_id, current_user.id)):
         raise HTTPException(status_code=403, detail="Not a member of this chat")
 
     rows = cassandra_get_history(chat_id, limit=limit)

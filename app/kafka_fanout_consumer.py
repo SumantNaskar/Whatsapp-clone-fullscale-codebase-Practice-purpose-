@@ -1,6 +1,7 @@
 from app.database import SessionLocal
-from app.models import ChatMember
+from app.models import Channel, ChatMember
 from app.cassandra_db import get_message
+from app.channel_fanout import split_post
 from app.connection_manager import manager
 from app.kafka_consumer import run_consumer
 
@@ -19,7 +20,13 @@ async def handle_event(event:dict):
     try:
         other_members = db.query(ChatMember).filter(ChatMember.chat_id == chat_id,
                                                     ChatMember.user_id != sender_id).all()
-        
+
+        # A channel's only member is its owner, so ordinary chats never pay for this lookup.
+        # Delivering here would hold up every chat behind a big channel; splitting takes milliseconds.
+        if not other_members and db.get(Channel, chat_id):
+            split_post(db, event)
+            return
+
         message_row = get_message(chat_id, message_id, sent_at)
         if message_row is None:
             return

@@ -42,6 +42,9 @@ class ChatOut(BaseModel):
 
     model_config = {"from_attributes": True}
 
+class ChannelCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=100)
+
 # Everything a client may send over the WebSocket. The "type" field picks the model.
 
 class PingIn(BaseModel):

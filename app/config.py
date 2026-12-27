@@ -14,6 +14,7 @@ CASSANDRA_HOSTS = os.getenv("CASSANDRA_HOSTS", "127.0.0.1").split(",")
 KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "127.0.0.1:29092")
 # Shared by the producer and both consumers, so the topic name can't drift apart
 MESSAGE_EVENTS_TOPIC = "message-events"
+CHANNEL_BATCHES_TOPIC = "channel-batches"
 
 MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "localhost:9000")
 MINIO_PUBLIC_ENDPOINT = os.getenv("MINIO_PUBLIC_ENDPOINT", "localhost:9000")

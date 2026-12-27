@@ -20,7 +20,7 @@ import app.config
 app.config.KAFKA_BOOTSTRAP_SERVERS = f"{_broker.host}:{_broker.port}"
 
 from app import (
-    auth, cassandra_db, connection_manager, kafka_consumer, kafka_fanout_consumer,
+    auth, cassandra_db, channel_fanout, connection_manager, kafka_consumer, kafka_fanout_consumer,
     main, models, offline_push_consumer, outbox, routes, websocket
 )
 from app.database import Base, get_db
@@ -40,7 +40,7 @@ def sessions(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite:///{(tmp_path/'test.db').as_posix()}")
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine)
-    for module in (websocket, kafka_fanout_consumer, offline_push_consumer, outbox):
+    for module in (websocket, channel_fanout, kafka_fanout_consumer, offline_push_consumer, outbox):
         monkeypatch.setattr(module, "SessionLocal", factory)
     with factory() as db:
         password_hash = auth.hash_password("password1")

@@ -34,6 +34,24 @@ class ChatMember(Base):
     chat = relationship("Chat", back_populates="members")
     user = relationship("User")
 
+class Channel(Base):
+    """A chat where only the owner posts. The owner is its only ChatMember, so every rule about
+    who may send, and every outbox and history step, is the same as for an ordinary chat."""
+    __tablename__ = "channels"
+
+    chat_id = Column(Integer, ForeignKey("chats.id"), primary_key=True)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+
+class ChannelSubscriber(Base):
+    """Someone who reads a channel. Kept apart from ChatMember, which code loads all at once."""
+    __tablename__ = "channel_subscribers"
+
+    # In this order, the primary key also lists one channel's subscribers sorted by user_id,
+    # which is how app/channel_fanout.py walks through them
+    chat_id = Column(Integer, ForeignKey("channels.chat_id"), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
 class DeviceKey(Base):
     __tablename__ = "device_keys"
 

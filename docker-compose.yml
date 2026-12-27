@@ -24,7 +24,11 @@ x-app: &app
 x-gateway: &gateway
   <<: *app
   # Uvicorn logs WebSocket URLs, which contain login tokens, so only warnings are logged
-  command: uvicorn app.main:app --host 0.0.0.0 --log-level warning
+  # Compression would cost memory on every socket, and chat messages are too short to gain from it
+  # The app has its own PING, so Uvicorn's only needs to find sockets whose client has vanished
+  command: >
+    uvicorn app.main:app --host 0.0.0.0 --log-level warning
+    --ws-per-message-deflate false --ws-ping-interval 60 --ws-ping-timeout 60
   healthcheck:
     test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://localhost:8000/health', timeout=3)"]
     interval: 5s
@@ -76,6 +80,20 @@ services:
   fanout:
     <<: *worker
     command: python -m app.kafka_fanout_consumer
+
+  channel-fanout:
+    <<: *worker
+    command: python -m app.channel_fanout
+
+  # Not a service: runs one script inside the network, for tests too big for this computer's ports.
+  # docker compose run --rm tools python -m scripts.channel_test
+  tools:
+    <<: *worker
+    profiles: ["tools"]
+    environment:
+      <<: *app-env
+      SECRET_KEY: ${SECRET_KEY:?create a .env file first, see README.md}
+    command: python -m scripts.channel_test
 
   # The stores
   postgres:

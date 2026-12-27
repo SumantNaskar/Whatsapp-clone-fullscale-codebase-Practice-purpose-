@@ -18,18 +18,20 @@ def parse_event(raw):
         "chat_id": int(event["chat_id"]),
         "message_id": uuid.UUID(event["message_id"]),
         "sender_id": int(event["sender_id"]),
-        "sent_at": datetime.fromisoformat(event["sent_at"])
+        "sent_at": datetime.fromisoformat(event["sent_at"]),
+        # What a repeat is recognised by
+        "event_id": event["message_id"]
     }
 
-async def process_message(group_id:str, raw, handle_event):
+async def process_message(group_id:str, raw, handle_event, parse=parse_event):
     try:
-        event = parse_event(raw)
+        event = parse(raw)
     except (ValueError, KeyError, TypeError) as e:
         # Retrying can't fix a malformed message, and it would block the partition
         print("Skipping malformed event: "+repr(e))
         return
 
-    processed_key = f"processed:{group_id}:{event['message_id']}"
+    processed_key = f"processed:{group_id}:{event['event_id']}"
     for attempt in range(MAX_ATTEMPTS):
         try:
             if await redis_client.exists(processed_key):
@@ -39,19 +41,19 @@ async def process_message(group_id:str, raw, handle_event):
             await redis_client.set(processed_key, 1, ex=PROCESSED_TTL_SECONDS)
             return
         except Exception as e:
-            print(f"Event {event['message_id']} failed ({attempt+1}): "+repr(e))
+            print(f"Event {event['event_id']} failed ({attempt+1}): "+repr(e))
             if attempt == MAX_ATTEMPTS - 1:
                 raise
             await asyncio.sleep(2**attempt)
 
-async def consume(group_id:str, handle_event):
+async def consume(group_id:str, handle_event, topic:str=None, parse=parse_event):
     consumer = Consumer({
         "bootstrap.servers": KAFKA_BOOTSTRAP_SERVERS,
         "group.id": group_id,
         "auto.offset.reset": "earliest",
         "enable.auto.commit": False
     })
-    consumer.subscribe([MESSAGE_EVENTS_TOPIC])
+    consumer.subscribe([topic or MESSAGE_EVENTS_TOPIC])
 
     try:
         while True:
@@ -64,15 +66,15 @@ async def consume(group_id:str, handle_event):
                 print("error", msg.error())
                 continue
 
-            await process_message(group_id, msg.value(), handle_event)
+            await process_message(group_id, msg.value(), handle_event, parse)
             # Commit only finished work. If processing raised, a restart reads this message again
             consumer.commit(message=msg, asynchronous=False)
     finally:
         consumer.close()
 
-def run_consumer(group_id:str, handle_event):
+def run_consumer(group_id:str, handle_event, **options):
     # Without this, a normal shutdown (SIGTERM) skips the finally block above. Kafka would then keep
     # this consumer's partitions reserved until its session timeout, and pause delivery for 45 seconds
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     # One event loop for the whole process: the async Redis client is tied to the loop it first runs on
-    asyncio.run(consume(group_id, handle_event))
+    asyncio.run(consume(group_id, handle_event, **options))

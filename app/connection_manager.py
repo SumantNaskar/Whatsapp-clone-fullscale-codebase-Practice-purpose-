@@ -6,7 +6,8 @@ the shared part:
     conn:{user}:{device}       which gateway has the socket; expires unless the client pings
     devices:{user}             every device that has connected; never expires
     last_seen:{user}           Unix time of the last disconnect
-    gateway-channel:{gateway}  Pub/Sub channel each gateway listens on
+    gateway-channel:{gateway}  Pub/Sub channel each gateway listens on, for chats
+    gateway-bulk:{gateway}     the same for channel posts, so they can't hold up chats
 """
 import asyncio
 import json
@@ -15,10 +16,19 @@ import redis.asyncio as redis
 from fastapi import WebSocket
 from app.config import REDIS_HOST, REDIS_PORT, GATEWAY_ID
 
-redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
+# The default pool raises an error when all its connections are busy. In a rush that drops sockets,
+# and their cleanup needs Redis too, which makes the rush worse. This one makes callers wait instead.
+redis_client = redis.Redis(connection_pool=redis.BlockingConnectionPool(
+    host=REDIS_HOST, port=REDIS_PORT, decode_responses=True, max_connections=50, timeout=None
+))
 
 # Clients must send PING more often than this, or they count as offline
 REGISTRY_TTL_SECONDS = 60
+
+# A channel post is written to this many sockets before other work on the gateway gets a turn
+BULK_CHUNK = 50
+# How long one chunk waits for slow phones. They can still find the post in the history
+BULK_SEND_SECONDS = 1
 
 def _registry_key(user_id:int, device_id:str):
     return "conn:" + str(user_id) + ":" + device_id
@@ -28,15 +38,34 @@ class ConnectionManager:
         self.local_connection:dict[tuple, WebSocket] = {}
 
     async def start_pubsub_listener(self):
+        # Two lanes. With one, a chat message would wait behind every channel batch before it
+        await asyncio.gather(
+            self._listen("gateway-channel:"+GATEWAY_ID, self._on_chat_payload),
+            self._listen("gateway-bulk:"+GATEWAY_ID, self._on_bulk_payload)
+        )
+
+    async def _on_chat_payload(self, payload:dict):
+        await self._deliver_local(payload["user_id"], payload["device_id"], payload["envelope"])
+
+    async def _on_bulk_payload(self, payload:dict):
+        targets = payload["targets"]
+        for start in range(0, len(targets), BULK_CHUNK):
+            sends = [asyncio.create_task(self._deliver_local(user_id, device_id, payload["envelope"]))
+                     for user_id, device_id in targets[start:start+BULK_CHUNK]]
+            # Waiting hands control to the event loop, which is when chats get their turn
+            _, too_slow = await asyncio.wait(sends, timeout=BULK_SEND_SECONDS)
+            for send in too_slow:
+                send.cancel()
+
+    async def _listen(self, channel:str, handle_payload):
         while True:
             try:
                 async with redis_client.pubsub() as pubsub:
-                    await pubsub.subscribe("gateway-channel:"+GATEWAY_ID)
+                    await pubsub.subscribe(channel)
                     async for message in pubsub.listen():
                         if message["type"] != "message":
                             continue
-                        payload = json.loads(message["data"])
-                        await self._deliver_local(payload["user_id"], payload["device_id"], payload["envelope"])
+                        await handle_payload(json.loads(message["data"]))
             except redis.RedisError as e:
                 # Without this, one Redis restart would leave the gateway deaf until redeployed
                 print("Pubsub listener lost Redis, reconnecting: "+repr(e))
@@ -121,5 +150,27 @@ class ConnectionManager:
             any_delivered = delivered or any_delivered
 
         return any_delivered
+
+    async def send_to_many(self, user_ids:list, envelope:dict):
+        """Send one envelope to many users in three trips to Redis, instead of several per user."""
+        if not user_ids:
+            return
+        async with redis_client.pipeline(transaction=False) as pipe:
+            for user_id in user_ids:
+                pipe.smembers("devices:"+str(user_id))
+            devices = await pipe.execute()
+        targets = [(user_id, device_id) for user_id, ids in zip(user_ids, devices) for device_id in ids]
+        if not targets:
+            return
+        gateways = await redis_client.mget([_registry_key(*target) for target in targets])
+
+        by_gateway = {}
+        for target, gateway in zip(targets, gateways):
+            if gateway is not None:
+                by_gateway.setdefault(gateway, []).append(target)
+        async with redis_client.pipeline(transaction=False) as pipe:
+            for gateway, connected in by_gateway.items():
+                pipe.publish("gateway-bulk:"+gateway, json.dumps({"targets": connected, "envelope": envelope}))
+            await pipe.execute()
 
 manager = ConnectionManager()

@@ -50,6 +50,7 @@ docker compose up -d --build --wait
 | `gateway-a`, `gateway-b` | The same API and WebSocket gateway, twice | 8001, 8002 |
 | `relay` | Outbox relay | |
 | `fanout` | Fan-out consumer | |
+| `channel-fanout` | Delivers channel posts in batches | |
 | `postgres`, `redis`, `cassandra`, `kafka` | The stores | 5432, 6379, 9042, 29092 |
 
 Watch two users talk, then follow one message across both gateways and into every store:
@@ -84,6 +85,7 @@ Then start each process in its own terminal, with `.venv` activated:
 | API and WebSocket gateway | `uvicorn app.main:app` | `SECRET_KEY` |
 | Outbox relay | `python -m app.outbox` | |
 | Fan-out consumer | `python -m app.kafka_fanout_consumer` | |
+| Channel fan-out worker | `python -m app.channel_fanout` | |
 | Offline push consumer (optional) | `python -m app.offline_push_consumer` | Firebase or Apple credentials |
 
 The consumers may print `UNKNOWN_TOPIC_OR_PART` until the first message is sent.
@@ -92,7 +94,8 @@ The consumers may print `UNKNOWN_TOPIC_OR_PART` until the first message is sent.
 
 Measured on 27 December 2026 with every container on one desktop (Ryzen 5 5600X, 8 GB for Docker).
 Compare the numbers with each other, not with a real deployment. Each table comes from a script you
-can run yourself while the system is up. Your numbers will differ.
+can run yourself while the system is up. Your numbers will differ, and repeats vary, most of all in
+the slowest few percent.
 
 ### Crashing the outbox relay
 
@@ -159,6 +162,39 @@ without warning. Times count from the kill.
 
 This test found four bugs, now fixed. One, a deadlock, only showed up in some runs, and made the last
 user wait 38 seconds. See section 9 of [app/bugs.md](app/bugs.md).
+
+### One post to 50,000 subscribers
+
+`docker compose run --rm tools python -m scripts.channel_test` puts 50,000 subscribers online, each a
+real WebSocket, 25,000 per gateway. It posts five times while 25 other pairs of people chat at 50
+messages a second. It takes about 3 minutes and 2 GB of memory.
+
+| Post | Reached | Half reached | 99% reached | All reached | Other chats, median | Other chats, 95% | Slowest chat |
+|---|---|---|---|---|---|---|---|
+| None (chats only) | | | | | 102 ms | 156 ms | 188 ms |
+| 1 | 50,000 | 2.57 s | 4.27 s | **4.33 s** | 144 ms | 414 ms | 603 ms |
+| 2 | 50,000 | 2.05 s | 3.89 s | **3.95 s** | 139 ms | 206 ms | 275 ms |
+| 3 | 50,000 | 1.97 s | 6.41 s | **6.47 s** | 244 ms | 2084 ms | 2456 ms |
+| 4 | 50,000 | 1.96 s | 3.61 s | **3.66 s** | 142 ms | 206 ms | 257 ms |
+| 5 | 50,000 | 1.92 s | 3.38 s | **3.41 s** | 144 ms | 207 ms | 223 ms |
+
+Nobody was missed and nobody got a post twice. A second run gave the same pattern: 4.2 and 3.6
+seconds, then 7.9 for a post that hit the freeze described next.
+
+**Post 3 is slow because of Python's garbage collector.** It froze each gateway for about 2 seconds,
+which we confirmed by timing it. The more sockets one process holds, the longer each freeze, and it
+also happens with no posts at all. The remedy is more gateways with fewer sockets each.
+
+**Is splitting the post worth it?** The same test with 5,000 people, as a channel and then as an
+ordinary group chat (`--subscribers 5000 --posts 2`, then add `--as-group`):
+
+| 5,000 people in | All reached | Other chats, median | Other chats, 95% | Slowest chat |
+|---|---|---|---|---|
+| Nothing posted | | 102 ms | 154 ms | 179 ms |
+| A channel | 0.36 to 0.39 s | 155 to 179 ms | 301 to 352 ms | 352 ms |
+| A group chat | 2.87 to 2.98 s | **1676 to 1708 ms** | **2697 to 2795 ms** | 2977 ms |
+
+The group post is delivered in one go, so every chat behind it waits until it's done.
 
 ## Settings
 

@@ -49,3 +49,5 @@
 [x] connection_manager.py: a socket was accepted before it was registered in Redis, so a client could read its history and still miss a message sent to its old gateway. Ordering of handover steps.
 [x] nginx.conf: a gateway that came back was not used again for up to 30 seconds after a failed DNS lookup. Timeouts are part of recovery time.
 [x] database.py: when 150 users reconnected at once, requests holding every database connection waited for threads, and every thread waited for a connection, for 30 seconds. Deadlock and limiting concurrency.
+10. Found with 50,000 connections
+[x] connection_manager.py: when all Redis connections were busy, calls failed instead of waiting. Dropped sockets needed Redis for their cleanup, so each failure caused more. Backpressure and cascading failure.
