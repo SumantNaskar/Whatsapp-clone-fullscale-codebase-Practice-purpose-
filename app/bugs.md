@@ -84,3 +84,8 @@
 13. Found while limiting logins
 [x] logins.py: passwords could be guessed without limit. Now five failures lock the account and the address for five minutes. Counting before checking.
 [x] logins.py: logging in with an unknown name was answered faster than with a known one, which showed who has an account. Now both check a password. Timing side channels.
+14. Found while making the system observable
+[x] outbox.py, kafka_fanout_consumer.py, channel_fanout.py: after a restart the first message took 0.7 seconds, because the connections to Kafka and Cassandra were only made then. The first explanation (Cassandra alone) was wrong; a trace showed it. Cold start, and measuring instead of guessing.
+[x] main.py: FastAPI traces by itself, with one span per WebSocket connection. All messages of a connection became one trace. A connection isn't a request.
+[x] kafka_fanout_consumer.py: a deprecated call wrote a warning as plain text among the JSON lines. Nobody had noticed it before every line had to be readable by a program.
+[x] The dashboard's tile "services down" would have shown 0 for a stopped worker, because Prometheus forgets a container that is gone. Replaced by the alerts, one of which looks for missing numbers. Missing isn't zero.

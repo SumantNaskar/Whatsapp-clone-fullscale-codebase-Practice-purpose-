@@ -11,6 +11,7 @@ is part of the lesson.
 | [docs/guide.md](docs/guide.md) | The course: concepts, the code behind each, and labs that break things on purpose |
 | [FEATURES.md](FEATURES.md) | Every feature, and the concept behind it |
 | [docs/core-features.md](docs/core-features.md) | The second course: what it takes to build each feature well |
+| [docs/observability.md](docs/observability.md) | The third course: metrics, traces, logs and alerts, and what they cost |
 | [docs/review.md](docs/review.md) | The review before merging: method, findings, and what remains open |
 | [app/bugs.md](app/bugs.md) | Every bug this project had, by layer, with the concept it teaches |
 | [tests/](tests) | Each concept as a small runnable example |
@@ -55,6 +56,10 @@ docker compose up -d --build --wait
 | `fanout` | Fan-out consumer | |
 | `channel-fanout` | Delivers channel posts in batches | |
 | `offline-push` | Notifies people who aren't connected. Here it only logs what it would send | |
+| `monitor` | Measures the outbox and the consumers' lag from outside | |
+| `prometheus` | Collects metrics and evaluates the alerts | [9090](http://localhost:9090/alerts) |
+| `grafana` | The dashboard | [3000](http://localhost:3000) |
+| `jaeger` | Traces: the path of each message | [16686](http://localhost:16686) |
 | `postgres`, `redis`, `cassandra`, `kafka` | The stores | 5432, 6379, 9042, 29092 |
 | `minio` | Photo storage | 9000 |
 
@@ -225,6 +230,29 @@ so the comparison is fair. One fan-out consumer each:
 
 The next step would be to combine the queries for members and blocks into one, or to run more fan-out consumers.
 
+### What observability costs
+
+Metrics, traces and JSON logs on, against the version just before them. 300 users, 7,000 messages per run, run in mirrored order on 28 December.
+[How to read this](docs/observability.md#6-what-does-looking-cost).
+
+| Variant, 2 runs each | Delivered at most | Median delivery at 100/s | Median ACK at 100/s | CPU of the app per run | Lost |
+|---|---|---|---|---|---|
+| Off: the version before observability | 183 and 185 /s | 157 and 152 ms | 9 ms | 187 and 192 s | **0** |
+| Metrics only, with warnings in the log | 182 and 178 /s | 143 and 146 ms | 9 ms | 193 and 195 s | **0** |
+| **Everything on** | **164 and 165 /s** | 153 and 159 ms | 9 and 10 ms | 211 and 208 s | **0** |
+
+The dashboard's numbers during a load test with everything on:
+
+| | At 50 and 100 /s | At 200 /s |
+|---|---|---|
+| Delivery time, 99% | under 0.3 s | 4.9 s (3.3 s when timed exactly, see the link above) |
+| Oldest unpublished event | under 0.3 s | under 0.3 s |
+| Live fan-out, events behind | about 0 | 611 |
+| Offline push, events behind | about 0 | 219 |
+| Alerts | none | `DeliverySlow` |
+
+![The dashboard during a load test](docs/dashboard.png)
+
 ## Settings
 
 All are environment variables. The defaults match `docker-compose.yml`.
@@ -243,5 +271,9 @@ All are environment variables. The defaults match `docker-compose.yml`.
 | `SEND_RATE`, `SEND_BURST` | `10`, `30` | Messages a second one person may send for long, and in one go |
 | `LOGIN_MAX_FAILURES`, `LOGIN_LOCKOUT_SECONDS` | `5`, `300` | Wrong passwords before logging in is refused, and for how long |
 | `TRUSTED_PROXY` | none | Host name of the proxy whose `X-Real-IP` header is believed |
+| `TRACES_URL` | none | Where to send traces. Without it there are none |
+| `TRACE_RATIO` | `1` | The share of traces to record |
+| `LOG_LEVEL` | `INFO` | `WARNING` leaves out the lines about each message |
+| `METRICS_PORT` | `0` | Where a worker shows its metrics. 0 means nowhere |
 | `FCM_CREDENTIAL_PATH` | none | Android push |
 | `APNS_KEY_PATH`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_TOPIC` | none | iOS push |

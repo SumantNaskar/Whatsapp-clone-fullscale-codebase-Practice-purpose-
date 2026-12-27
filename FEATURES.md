@@ -24,3 +24,14 @@ has a chapter in [docs/core-features.md](docs/core-features.md). Every ticked fe
 - [x] **11. Logout, refresh tokens and revocation.** *Stateless versus stateful trust*
 - [x] **12. WebSocket token out of the URL.** *Keeping secrets out of logs*
 - [x] **13. Limiting login attempts**, per account and per address. *Counting before checking*
+
+## Observability
+
+Explained in [docs/observability.md](docs/observability.md).
+
+- [x] **Metrics** with Prometheus, for every process. *Counting inside, measuring outside*
+- [x] **Dashboard** in Grafana, from a file. *Configuration as code*
+- [x] **Traces** with OpenTelemetry and Jaeger, across both gateways. *Context propagation*
+- [x] **JSON logs** with the trace id. *Correlation*
+- [x] **Alerts**, tested on made-up numbers and real failures. *Symptoms, duration, missing data*
+- [x] **The cost of all this**, measured. *Overhead*
