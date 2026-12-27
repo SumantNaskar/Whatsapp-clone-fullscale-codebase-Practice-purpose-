@@ -6,7 +6,7 @@ import uuid
 
 from app.database import get_db
 from app.models import User, Chat, ChatMember, DeviceKey, PushToken
-from app.schemas import UserCreate, ChatCreate, Token, ChatOut
+from app.schemas import UserCreate, UserLogin, ChatCreate, Token, ChatOut
 from app.auth import hash_password, verify_password, create_access_token, get_current_user
 from app.connection_manager import manager
 from app.cassandra_db import get_chat_history as cassandra_get_history
@@ -27,7 +27,7 @@ def register(payload:UserCreate, db:Session=Depends(get_db)):
     return Token(access_token=token, user_id=user.id, username=user.username)
 
 @router.post("/auth/login", response_model=Token)
-def login(payload:User, db:Session=Depends(get_db)):
+def login(payload:UserLogin, db:Session=Depends(get_db)):
     user = db.query(User).filter(User.username==payload.username).first()
     if not user or not verify_password(plain_password=payload.password, hashed_password=user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid username or password")
@@ -42,9 +42,9 @@ def create_chat(payload:ChatCreate, current_user:User=Depends(get_current_user),
     if missing:
         raise HTTPException(status_code=404, detail="Members missing")
     if payload.is_group and not payload.title:
-        raise HTTPException(status_code=401, detail="Group needs title")
+        raise HTTPException(status_code=400, detail="Group needs title")
     
-    chat = Chat(payload.is_group, payload.title)
+    chat = Chat(is_group=payload.is_group, title=payload.title)
     db.add(chat)
     db.flush()
 
@@ -68,7 +68,9 @@ def get_chat_history(chat_id:int, limit:int=50,
                      current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
     membership = db.query(ChatMember).filter(
         ChatMember.chat_id == chat_id, ChatMember.user_id == current_user.id
-    ).first
+    ).first()
+    if not membership:
+        raise HTTPException(status_code=403, detail="Not a member of this chat")
 
     rows = cassandra_get_history(chat_id, limit=limit)
     return [
@@ -95,8 +97,8 @@ class DeviceKeyRegister(BaseModel):
 
 @router.post("/devices/keys")
 def register_device_key_route(payload:DeviceKeyRegister, current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
-    key_bytes = base64.b64decode(payload.public_key_b64)
-    db.add(DeviceKey(user_id=current_user.id, device_id=payload.deivce_id), identity_public_key=key_bytes)
+    key_bytes = base64.b64decode(payload.public_key)
+    db.add(DeviceKey(user_id=current_user.id, device_id=payload.device_id, identity_device_key=key_bytes))
     db.commit()
     return {"status": "registered"}
 

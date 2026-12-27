@@ -17,6 +17,11 @@ class UserCreate(BaseModel):
             raise ValueError(f"Password must be at most {BCRYPT_MAX_BYTES} bytes")
         return value
 
+# No length rules here: a wrong password should get a 401, not a validation error
+class UserLogin(BaseModel):
+    username: str
+    password: str
+
 class Token(BaseModel):
     access_token: str
     token_type:str = "bearer"
@@ -30,7 +35,7 @@ class ChatCreate(BaseModel):
 
 class ChatOut(BaseModel):
     id: int
-    name: Optional[str]
+    title: Optional[str]
     is_group: bool
     created_at: datetime
 
