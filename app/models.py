@@ -135,6 +135,7 @@ class OutboxEvent(Base):
     content = Column(Text, nullable=False, default="")
     payload = Column(JSON, nullable=True)
     target_id = Column(Uuid, nullable=True, index=True)  # The message that an edit or deletion is about
+    traceparent = Column(String(55), nullable=True)  # The trace that this event belongs to. See app/tracing.py
     sent_at = Column(DateTime(timezone=True), nullable=False)
     published_at = Column(DateTime(timezone=True), nullable=True)
 

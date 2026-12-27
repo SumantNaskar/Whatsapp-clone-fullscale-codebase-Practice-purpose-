@@ -39,6 +39,9 @@ MIGRATIONS = [
     ("find a user's chats", [
         "CREATE INDEX IF NOT EXISTS ix_chat_member_user ON chat_members (user_id)",
     ]),
+    ("traces continue in the relay", [
+        "ALTER TABLE outbox_events ADD COLUMN IF NOT EXISTS traceparent VARCHAR(55)",
+    ]),
 ]
 
 def migrate(connection):

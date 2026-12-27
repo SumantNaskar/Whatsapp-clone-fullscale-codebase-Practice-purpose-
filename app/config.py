@@ -28,6 +28,11 @@ CONSUMER_GROUPS = {
 # Where a worker shows its metrics. 0 turns this off, because two processes on one computer can't share a port
 METRICS_PORT = int(os.getenv("METRICS_PORT", 0))
 
+# Where finished spans go, such as http://jaeger:4318/v1/traces. Empty turns tracing off
+TRACES_URL = os.getenv("TRACES_URL", "")
+# The share of traces to record, from 0 to 1. A busy service would record far fewer than all
+TRACE_RATIO = float(os.getenv("TRACE_RATIO", 1))
+
 # How many messages a second one user may send for long, and how many in one go
 SEND_RATE = float(os.getenv("SEND_RATE", 10))
 SEND_BURST = int(os.getenv("SEND_BURST", 30))

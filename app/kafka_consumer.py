@@ -5,7 +5,7 @@ import sys
 import uuid
 from datetime import datetime
 from confluent_kafka import Consumer
-from app import metrics
+from app import metrics, tracing
 from app.config import KAFKA_BOOTSTRAP_SERVERS, MESSAGE_EVENTS_TOPIC
 from app.connection_manager import redis_client
 
@@ -27,7 +27,11 @@ def parse_event(raw):
         "event_id": event["message_id"]
     }
 
-async def process_message(group_id:str, raw, handle_event, parse=parse_event):
+def _traceparent(msg):
+    value = dict(msg.headers() or []).get("traceparent")
+    return value.decode() if value else None
+
+async def process_message(group_id:str, raw, handle_event, parse=parse_event, traceparent:str=None):
     try:
         event = parse(raw)
     except (ValueError, KeyError, TypeError) as e:
@@ -40,7 +44,8 @@ async def process_message(group_id:str, raw, handle_event, parse=parse_event):
         try:
             if await redis_client.exists(processed_key):
                 return
-            with metrics.handled.labels(group_id).time():
+            with (tracing.resume(traceparent, group_id, event_id=event["event_id"], attempt=attempt+1),
+                  metrics.handled.labels(group_id).time()):
                 await handle_event(event)
             # Marked after the work: a crash in between repeats the event, but never loses it
             await redis_client.set(processed_key, 1, ex=PROCESSED_TTL_SECONDS)
@@ -72,7 +77,7 @@ async def consume(group_id:str, handle_event, topic:str=None, parse=parse_event)
                 print("error", msg.error())
                 continue
 
-            await process_message(group_id, msg.value(), handle_event, parse)
+            await process_message(group_id, msg.value(), handle_event, parse, _traceparent(msg))
             # Commit only finished work. If processing raised, a restart reads this message again
             consumer.commit(message=msg, asynchronous=False)
     finally:

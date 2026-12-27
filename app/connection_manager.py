@@ -15,7 +15,7 @@ import json
 import time
 import redis.asyncio as redis
 from fastapi import WebSocket
-from app import metrics
+from app import metrics, tracing
 from app.config import REDIS_HOST, REDIS_PORT, GATEWAY_ID
 
 # The default pool raises an error when all its connections are busy. In a rush that drops sockets,
@@ -63,12 +63,19 @@ class ConnectionManager:
                 pass  # It was already gone
 
     async def _on_chat_payload(self, payload:dict):
-        await self._deliver_local(payload["user_id"], payload["device_id"], payload["envelope"])
+        # Fields added later, like this one, may be missing while old and new versions run side by side
+        with tracing.resume(payload.get("traceparent"), "deliver"):
+            await self._deliver_local(payload["user_id"], payload["device_id"], payload["envelope"])
 
     async def _on_bulk_payload(self, payload:dict):
         targets = payload["targets"]
+        # One span for the whole batch. One per reader would make a trace of 50,000 spans
+        with tracing.resume(payload.get("traceparent"), "deliver batch", sockets=len(targets)):
+            await self._deliver_many(targets, payload["envelope"])
+
+    async def _deliver_many(self, targets:list, envelope:dict):
         for start in range(0, len(targets), BULK_CHUNK):
-            sends = [asyncio.create_task(self._deliver_local(user_id, device_id, payload["envelope"]))
+            sends = [asyncio.create_task(self._deliver_local(user_id, device_id, envelope))
                      for user_id, device_id in targets[start:start+BULK_CHUNK]]
             # Waiting hands control to the event loop, which is when chats get their turn
             _, too_slow = await asyncio.wait(sends, timeout=BULK_SEND_SECONDS)
@@ -164,7 +171,8 @@ class ConnectionManager:
             else:
                 receivers = await redis_client.publish(
                     "gateway-channel:"+gateway,
-                    json.dumps({"user_id": user_id, "device_id": device_id, "envelope": envelope})
+                    json.dumps({"user_id": user_id, "device_id": device_id, "envelope": envelope,
+                                "traceparent": tracing.current()})
                 )
                 delivered = receivers > 0
             any_delivered = delivered or any_delivered
@@ -195,7 +203,8 @@ class ConnectionManager:
             by_gateway.setdefault(gateway, []).append((user_id, device_id))
         async with redis_client.pipeline(transaction=False) as pipe:
             for gateway, connected in by_gateway.items():
-                pipe.publish("gateway-bulk:"+gateway, json.dumps({"targets": connected, "envelope": envelope}))
+                pipe.publish("gateway-bulk:"+gateway, json.dumps(
+                    {"targets": connected, "envelope": envelope, "traceparent": tracing.current()}))
             await pipe.execute()
 
 manager = ConnectionManager()

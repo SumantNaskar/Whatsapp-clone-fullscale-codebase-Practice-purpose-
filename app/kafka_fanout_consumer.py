@@ -1,6 +1,7 @@
 """Delivers live events to the members of a chat."""
 from sqlalchemy.orm import Session
 
+from app import tracing
 from app.database import SessionLocal
 from app.models import Channel, ChatMember
 from app.blocking import blocks_by_viewer, for_viewer, passes
@@ -47,4 +48,5 @@ async def handle_event(event:dict):
             await manager.send_to_user(user_id, envelope(event, for_viewer(message, blocked)))
 
 if __name__ == "__main__":
+    tracing.start("fanout")
     run()

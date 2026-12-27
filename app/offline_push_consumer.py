@@ -9,6 +9,7 @@ import asyncio
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app import tracing
 from app.blocking import willing
 from app.channel_fanout import parse_batch, subscribers_in
 from app.config import CHANNEL_BATCHES_TOPIC, CHANNEL_PUSH_GROUP, PUSH_GROUP, PUSH_PROVIDER
@@ -56,6 +57,7 @@ async def handle_batch(batch:dict):
                              "New post", {"chat_id": chat_id})
 
 if __name__ == "__main__":
+    tracing.start("offline-push")
     print("Offline push consumer started")
     if PUSH_PROVIDER == "fake":
         use_fake_providers()

@@ -16,6 +16,7 @@ import json
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app import tracing
 from app.blocking import willing
 from app.config import CHANNEL_BATCHES_TOPIC, CHANNEL_GROUP
 from app.connection_manager import manager
@@ -67,5 +68,6 @@ async def handle_batch(batch:dict):
         await manager.send_to_many(user_ids, envelope(batch, message))
 
 if __name__ == "__main__":
+    tracing.start("channel-fanout")
     print("Channel fan-out worker started")
     run_consumer(CHANNEL_GROUP, handle_batch, topic=CHANNEL_BATCHES_TOPIC, parse=parse_batch)

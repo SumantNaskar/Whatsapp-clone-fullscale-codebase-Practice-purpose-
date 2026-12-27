@@ -1,7 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Response
-from app import metrics
+from app import metrics, tracing
 from app.config import GATEWAY_ID
 from app.database import init_db
 from app.groups import router as groups_router
@@ -18,6 +18,7 @@ def _log_listener_failure(task):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    tracing.start(GATEWAY_ID)
     # Both calls block while they retry, so keep them off the event loop
     await asyncio.to_thread(init_db)
     await asyncio.to_thread(get_cassandra_session)
@@ -27,7 +28,9 @@ async def lifespan(app: FastAPI):
     yield
     listener.cancel()
 
-app = FastAPI(title="Whatsapp clone fullscale", lifespan=lifespan)
+# FastAPI traces requests by itself as soon as tracing is on. For a WebSocket that is one span from connecting to
+# hanging up, and everything a user sends in a day would end up in a single trace
+app = FastAPI(title="Whatsapp clone fullscale", lifespan=lifespan, telemetry={"tracing": False})
 app.include_router(logins_router)
 app.include_router(rest_router)
 app.include_router(profiles_router)

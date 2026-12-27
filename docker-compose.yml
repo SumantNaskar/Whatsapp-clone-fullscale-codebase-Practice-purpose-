@@ -11,6 +11,7 @@ x-app: &app
   image: whatsapp-clone-app
   environment: &app-env
     TRUSTED_PROXY: nginx
+    TRACES_URL: http://jaeger:4318/v1/traces
     DATABASE_URL: postgresql+psycopg://postgres:password@postgres/whatsapp_clone
     REDIS_HOST: redis
     CASSANDRA_HOSTS: cassandra
@@ -126,6 +127,13 @@ services:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/etc/grafana/dashboards:ro
     ports: ["127.0.0.1:3000:3000"]
+
+  # Shows the path of each message through all processes: http://localhost:16686. Kept in memory, so a
+  # restart forgets them
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    mem_limit: 1g
+    ports: ["127.0.0.1:16686:16686"]
 
   # Not a service: runs one script inside the network, for tests too big for this computer's ports.
   # docker compose run --rm tools python -m scripts.channel_test

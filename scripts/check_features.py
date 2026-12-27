@@ -564,6 +564,39 @@ async def dashboard():
                     empty.append(panel["title"])
         check(f"every panel's query returns numbers {empty or ''}", not empty)
 
+async def find_trace(message_id:str, complete):
+    """The spans of the trace that a message began, as (service, name, id, parent id). Spans arrive a little later."""
+    [[traceparent]] = sql(f"SELECT traceparent FROM outbox_events WHERE message_id = '{message_id}'")
+    trace_id, spans = traceparent.split("-")[1], []
+    deadline = time.perf_counter() + 20
+    async with httpx.AsyncClient(base_url="http://127.0.0.1:16686", timeout=10) as http:
+        while not complete(spans) and time.perf_counter() < deadline:
+            await asyncio.sleep(0.5)
+            found = (await http.get(f"/api/v3/traces/{trace_id}")).json().get("result", {}).get("resourceSpans", [])
+            spans = [(resource["resource"]["attributes"][0]["value"]["stringValue"], span["name"], span["spanId"],
+                      span.get("parentSpanId")) for resource in found for scope in resource["scopeSpans"] for span in scope["spans"]]
+    return spans
+
+@feature
+async def tracing():
+    alice, bob = await new_people("alice", "bob")
+    chat = await new_chat(alice, bob)
+    async with alice, bob:
+        sent = await alice.say(chat, unique("follow me"))
+        await bob.got("MESSAGE", message_id=sent["msg_id"])
+    spans = await find_trace(sent["msg_id"], lambda spans: len(spans) >= 7)
+    parents = {span_id: (service, name, parent) for service, name, span_id, parent in spans}
+    path = []
+    step = next((span_id for _, name, span_id, _ in spans if name == "deliver"), None)
+    while step in parents:
+        service, name, step = parents[step]
+        path.insert(0, f"{service}: {name}")
+    print("        "+" > ".join(path))
+    check("one trace leads from the sender's gateway to the reader's", [p.split(":")[0] for p in path] ==
+          ["gateway-a", "gateway-a", "relay", "fanout", "gateway-b"] and path[0].endswith("receive MESSAGE"))
+    check("it also has the push consumer and Cassandra", {("offline-push", "offline-fan-out-consumer-group"),
+          ("relay", "store in Cassandra")} <= {span[:2] for span in spans})
+
 # ---------------------------------------------------------------------------------------------------
 
 async def main(wanted:list):

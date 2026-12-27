@@ -18,7 +18,7 @@ from sqlalchemy import and_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import metrics
+from app import metrics, tracing
 from app.cassandra_db import append_to_log, delete_message, edit_message, get_message, insert_message, set_reaction
 from app.database import SessionLocal
 from app.events import about
@@ -49,13 +49,20 @@ def add_event(db:Session, chat_id:int, sender_id:int, kind:str, payload:dict=Non
     event = OutboxEvent(
         message_id=uuid_from_time(now), chat_id=chat_id, sender_id=sender_id, kind=kind,
         payload=payload, target_id=about(payload)[1] if payload and "msg_id" in payload else None,
-        content=content, client_msg_id=client_msg_id, sent_at=sent_at
+        content=content, client_msg_id=client_msg_id, sent_at=sent_at,
+        traceparent=tracing.current()
     )
     db.add(event)
     return event
 
 def enqueue(db:Session, chat_id:int, sender_id:int, kind:str, payload:dict=None, content:str="", client_msg_id:str=None):
     """Commit one event. A retry with the same client_msg_id returns the original."""
+    with tracing.step("save to outbox"):
+        event = _enqueue(db, chat_id, sender_id, kind, payload, content, client_msg_id)
+    tracing.note(message_id=str(event["message_id"]))
+    return event
+
+def _enqueue(db:Session, chat_id:int, sender_id:int, kind:str, payload:dict, content:str, client_msg_id:str):
     event = _find_duplicate(db, sender_id, client_msg_id)
     if event is None:
         event = add_event(db, chat_id, sender_id, kind, payload, content, client_msg_id)
@@ -125,9 +132,12 @@ def relay_batch(db:Session):
 
     # History first: consumers read the message from Cassandra when the Kafka event arrives
     for event in events:
-        store(event)
-        if event.kind == "DELETE":
-            forget_content(db, event)
+        with tracing.resume(event.traceparent, "relay", message_id=str(event.message_id)):
+            event.trace = tracing.current()  # for the Kafka header. Not a column, so it isn't saved
+            with tracing.step("store in Cassandra"):
+                store(event)
+            if event.kind == "DELETE":
+                forget_content(db, event)
 
     delivered = publish_messages(events)
     for event in events:
@@ -167,4 +177,5 @@ def run():
 
 if __name__ == "__main__":
     metrics.serve()
+    tracing.start("relay")
     run()

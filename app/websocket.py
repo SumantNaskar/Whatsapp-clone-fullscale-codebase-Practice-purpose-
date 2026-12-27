@@ -9,7 +9,7 @@ import time
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
-from app import metrics
+from app import metrics, tracing
 from app.database import SessionLocal
 from app.models import ChatMember
 from app.auth import check_token, session_stands
@@ -31,6 +31,8 @@ AUTH_SECONDS = 10
 SYNC_COST = 5
 # How long a socket can outlive its login if Redis loses the notice. PINGs keep the loop turning
 SESSION_RECHECK_SECONDS = 300
+# What becomes an event. PINGs, receipts and typing are many and short-lived
+TRACED = (MessageIn, EditIn, DeleteIn, ReactionIn)
 
 def authenticate(token:str):
     with SessionLocal() as db:
@@ -132,7 +134,11 @@ async def websocket_endpoint(websocket:WebSocket):
             if envelope is None:
                 await send_error(websocket, "Malformed envelope")
                 continue
-            await handle_envelope(user_id, device_id, websocket, envelope)
+            if isinstance(envelope, TRACED):
+                with tracing.begin("receive "+envelope.type, user_id=user_id, chat_id=envelope.chat_id):
+                    await handle_envelope(user_id, device_id, websocket, envelope)
+            else:
+                await handle_envelope(user_id, device_id, websocket, envelope)
     except WebSocketDisconnect:
         pass
     finally:
