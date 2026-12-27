@@ -9,6 +9,7 @@ import time
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
+from app import metrics
 from app.database import SessionLocal
 from app.models import ChatMember
 from app.auth import check_token, session_stands
@@ -156,6 +157,7 @@ async def handle_envelope(user_id:int, device_id:str, websocket:WebSocket, envel
     if not isinstance(envelope, ReceiptIn):
         wait = await take(user_id, SYNC_COST if isinstance(envelope, SyncIn) else 1)
         if wait:
+            metrics.rejected.labels("message").inc()
             if not isinstance(envelope, TypingIn):
                 await send_error(websocket, "Too fast", envelope, retry_after_ms=wait)
             return

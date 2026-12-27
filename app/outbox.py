@@ -18,6 +18,7 @@ from sqlalchemy import and_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app import metrics
 from app.cassandra_db import append_to_log, delete_message, edit_message, get_message, insert_message, set_reaction
 from app.database import SessionLocal
 from app.events import about
@@ -60,6 +61,7 @@ def enqueue(db:Session, chat_id:int, sender_id:int, kind:str, payload:dict=None,
         event = add_event(db, chat_id, sender_id, kind, payload, content, client_msg_id)
         try:
             db.commit()
+            metrics.accepted.labels(kind).inc()
         except IntegrityError:
             # Two retries raced, and the unique constraint let only one in
             db.rollback()
@@ -132,6 +134,7 @@ def relay_batch(db:Session):
         if event.message_id in delivered:
             event.published_at = datetime.now(timezone.utc)
     db.commit()
+    metrics.published.inc(len(delivered))
     return len(events), len(delivered)
 
 def purge_published(db:Session):
@@ -163,4 +166,5 @@ def run():
             time.sleep(POLL_SECONDS)
 
 if __name__ == "__main__":
+    metrics.serve()
     run()

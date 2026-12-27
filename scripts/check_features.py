@@ -483,6 +483,70 @@ async def password_guessing():
             await forget("ip")
             await redis_client.aclose()
 
+async def prometheus(query:str):
+    """The result of a query as {labels: value}, with the labels as a sorted tuple."""
+    async with httpx.AsyncClient(base_url="http://127.0.0.1:9090", timeout=10) as http:
+        answer = (await http.get("/api/v1/query", params={"query": query})).json()["data"]["result"]
+    return {tuple(sorted(r["metric"].items())): float(r["value"][1]) for r in answer}
+
+async def eventually(query:str, condition, seconds:float=30):
+    """Prometheus looks every 5 seconds, so its numbers come late."""
+    deadline = time.perf_counter() + seconds
+    while not condition(found := await prometheus(query)) and time.perf_counter() < deadline:
+        await asyncio.sleep(1)
+    return found
+
+def total(result:dict):
+    return sum(result.values())
+
+@feature
+async def metrics():
+    up = await eventually("up", lambda r: len(r) >= 7 and all(r.values()))
+    services = {dict(labels)["service"] for labels, value in up.items() if value}
+    check(f"Prometheus reaches {len(services)} services", services == {
+        "gateway-a", "gateway-b", "relay", "fanout", "channel-fanout", "offline-push", "monitor"})
+    names = ["whatsapp_events_accepted_total{kind='MESSAGE'}", "whatsapp_messages_delivered_total",
+             "whatsapp_delivery_seconds_count", "whatsapp_rate_limited_total{limit='message'}", "whatsapp_outbox_published_total"]
+    before = [total(await prometheus(name)) for name in names]
+    alice, bob = await new_people("alice", "bob")
+    chat = await new_chat(alice, bob)
+    async with alice, bob:
+        flood = [unique(str(n)) for n in range(60)]
+        for text in flood:
+            await alice.send(chat, text)
+        await wait_until(lambda: len(alice.envelopes) >= 60, 15)
+        accepted = len(alice.acked)
+        await wait_until(lambda: len(bob.received) == accepted, 15)
+        changes = [accepted, accepted, accepted, 60-accepted, accepted]
+        for name, start, change in zip(names, before, changes):
+            after = total(await eventually(name, lambda r: total(r) >= start+change))
+            check(f"{name.split('{')[0]} rose by {change}", after == start+change)
+        sockets = await eventually("whatsapp_open_sockets{job='gateway'}", lambda r: total(r) == 2)
+        check("each gateway reports one open socket", sorted(sockets.values()) == [1, 1])
+    lag = await eventually("whatsapp_consumer_lag", lambda r: len(r) == 4 and total(r) == 0)
+    check("all four consumer groups have caught up", len(lag) == 4 and total(lag) == 0)
+    async with httpx.AsyncClient() as http:
+        check("nobody outside can read /metrics", (await http.get(FRONT_DOOR+"/metrics")).status_code == 404)
+
+@feature
+async def monitor_sees_a_dead_relay():
+    alice, bob = await new_people("alice", "bob")
+    chat = await new_chat(alice, bob)
+    try:
+        compose("stop", "relay")
+        async with alice:
+            await alice.say(chat, unique("stuck"))
+            age = await eventually("whatsapp_outbox_oldest_seconds", lambda r: total(r) > 5)
+            check(f"with the relay stopped, the outbox's age still rises ({total(age):.0f} s)", total(age) > 5)
+        compose("stop", "fanout")
+        compose("start", "relay")
+        behind = "whatsapp_consumer_lag{group='fan-out-consumer-group'}"
+        check("with the fan-out stopped, its lag is still counted", total(await eventually(behind, lambda r: total(r) >= 1)) >= 1)
+    finally:
+        compose("start", "relay", "fanout")
+    check("and both go back to 0", total(await eventually("whatsapp_outbox_oldest_seconds or whatsapp_consumer_lag",
+                                                       lambda r: len(r) == 5 and total(r) == 0, 60)) == 0)
+
 # ---------------------------------------------------------------------------------------------------
 
 async def main(wanted:list):

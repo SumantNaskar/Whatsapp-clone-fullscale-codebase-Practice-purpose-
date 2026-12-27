@@ -16,6 +16,18 @@ KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "127.0.0.1:29092"
 MESSAGE_EVENTS_TOPIC = "message-events"
 CHANNEL_BATCHES_TOPIC = "channel-batches"
 
+FANOUT_GROUP = "fan-out-consumer-group"
+CHANNEL_GROUP = "channel-fan-out-consumer-group"
+PUSH_GROUP = "offline-fan-out-consumer-group"
+CHANNEL_PUSH_GROUP = "offline-channel-consumer-group"
+CONSUMER_GROUPS = {
+    FANOUT_GROUP: MESSAGE_EVENTS_TOPIC, PUSH_GROUP: MESSAGE_EVENTS_TOPIC,
+    CHANNEL_GROUP: CHANNEL_BATCHES_TOPIC, CHANNEL_PUSH_GROUP: CHANNEL_BATCHES_TOPIC
+}
+
+# Where a worker shows its metrics. 0 turns this off, because two processes on one computer can't share a port
+METRICS_PORT = int(os.getenv("METRICS_PORT", 0))
+
 # How many messages a second one user may send for long, and how many in one go
 SEND_RATE = float(os.getenv("SEND_RATE", 10))
 SEND_BURST = int(os.getenv("SEND_BURST", 30))

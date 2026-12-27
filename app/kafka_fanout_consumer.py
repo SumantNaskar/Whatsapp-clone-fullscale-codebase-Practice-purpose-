@@ -5,13 +5,14 @@ from app.database import SessionLocal
 from app.models import Channel, ChatMember
 from app.blocking import blocks_by_viewer, for_viewer, passes
 from app.channel_fanout import split_post
+from app.config import FANOUT_GROUP
 from app.connection_manager import manager
 from app.events import envelope, load_subject, sent_since
 from app.kafka_consumer import run_consumer
 
 def run():
     print("Fan out consumer listening for message")
-    run_consumer("fan-out-consumer-group", handle_event)
+    run_consumer(FANOUT_GROUP, handle_event)
 
 def get_members(db:Session, chat_id:int):
     """When each member joined."""

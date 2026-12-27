@@ -44,6 +44,9 @@ x-gateway: &gateway
 
 x-worker: &worker
   <<: *app
+  environment: &worker-env
+    <<: *app-env
+    METRICS_PORT: 9100
   # The gateways create the tables
   depends_on:
     gateway-a: {condition: service_healthy}
@@ -92,8 +95,20 @@ services:
     <<: *worker
     command: python -m app.offline_push_consumer
     environment:
-      <<: *app-env
+      <<: *worker-env
       PUSH_PROVIDER: fake
+
+  # Measures from outside how far the workers are behind, so it still works when they don't
+  monitor:
+    <<: *worker
+    command: python -m app.monitor
+
+  # Collects everybody's numbers every 5 seconds: http://localhost:9090
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    command: --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.retention.time=7d
+    volumes: ["./prometheus:/etc/prometheus:ro"]
+    ports: ["127.0.0.1:9090:9090"]
 
   # Not a service: runs one script inside the network, for tests too big for this computer's ports.
   # docker compose run --rm tools python -m scripts.channel_test

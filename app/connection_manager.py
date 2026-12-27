@@ -15,6 +15,7 @@ import json
 import time
 import redis.asyncio as redis
 from fastapi import WebSocket
+from app import metrics
 from app.config import REDIS_HOST, REDIS_PORT, GATEWAY_ID
 
 # The default pool raises an error when all its connections are busy. In a rush that drops sockets,
@@ -143,6 +144,7 @@ class ConnectionManager:
             return False
         try:
             await ws.send_json(envelope)
+            metrics.record_delivery(envelope)
             return True
         except Exception:
             await self.disconnect(user_id, device_id, ws)
@@ -197,3 +199,5 @@ class ConnectionManager:
             await pipe.execute()
 
 manager = ConnectionManager()
+# Counted when asked, so it can't drift away from the truth the way adding and subtracting would
+metrics.open_sockets.set_function(lambda: len(manager.local_connection))

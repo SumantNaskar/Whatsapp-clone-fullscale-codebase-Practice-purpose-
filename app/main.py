@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
+from app import metrics
 from app.config import GATEWAY_ID
 from app.database import init_db
 from app.groups import router as groups_router
@@ -37,3 +38,9 @@ app.include_router(ws_router)
 async def health():
     # Only says that this process is responding. It names itself so you can see who nginx chose
     return {"status": "ok", "gateway": GATEWAY_ID}
+
+@app.get("/metrics", include_in_schema=False)
+async def show_metrics():
+    # For Prometheus, which asks each gateway directly. nginx doesn't pass this on to the outside
+    body, content_type = metrics.render()
+    return Response(body, headers={"Content-Type": content_type})

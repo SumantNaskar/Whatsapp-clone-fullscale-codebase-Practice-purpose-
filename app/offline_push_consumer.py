@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.blocking import willing
 from app.channel_fanout import parse_batch, subscribers_in
-from app.config import CHANNEL_BATCHES_TOPIC, PUSH_PROVIDER
+from app.config import CHANNEL_BATCHES_TOPIC, CHANNEL_PUSH_GROUP, PUSH_GROUP, PUSH_PROVIDER
 from app.connection_manager import manager
 from app.database import SessionLocal
 from app.events import sent_since
@@ -60,6 +60,6 @@ if __name__ == "__main__":
     if PUSH_PROVIDER == "fake":
         use_fake_providers()
     run_consumers(
-        consume("offline-fan-out-consumer-group", handle_event),
-        consume("offline-channel-consumer-group", handle_batch, topic=CHANNEL_BATCHES_TOPIC, parse=parse_batch)
+        consume(PUSH_GROUP, handle_event),
+        consume(CHANNEL_PUSH_GROUP, handle_batch, topic=CHANNEL_BATCHES_TOPIC, parse=parse_batch)
     )

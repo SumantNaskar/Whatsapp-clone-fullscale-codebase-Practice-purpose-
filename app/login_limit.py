@@ -12,6 +12,7 @@ import socket
 from fastapi import HTTPException, Request
 from redis.exceptions import RedisError
 
+from app import metrics
 from app.config import LOGIN_LOCKOUT_SECONDS, LOGIN_MAX_FAILURES, TRUSTED_PROXY
 from app.connection_manager import redis_client
 
@@ -63,6 +64,7 @@ async def take_attempt(username:str, address:str):
         # The message limit lets everyone through when Redis is down. This one protects accounts, so it doesn't
         raise HTTPException(status_code=503, detail="Logging in isn't possible right now")
     if wait:
+        metrics.rejected.labels("login").inc()
         raise HTTPException(status_code=429, detail="Too many failed attempts. Try again later",
                             headers={"Retry-After": str(wait)})
 

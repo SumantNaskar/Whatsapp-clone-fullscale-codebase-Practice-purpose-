@@ -1,0 +1,17 @@
+global:
+  scrape_interval: 5s
+  scrape_timeout: 4s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: gateway
+    dns_sd_configs: [{names: [gateway-a, gateway-b], type: A, port: 8000, refresh_interval: 5s}]
+    relabel_configs: &names
+      # Call each process by its name, not by the address Docker gave it today
+      - {source_labels: [__meta_dns_name], target_label: service}
+
+  # Looked up by name, so with "docker compose up --scale fanout=3" all three are found
+  - job_name: worker
+    dns_sd_configs:
+      - {names: [relay, fanout, channel-fanout, offline-push, monitor], type: A, port: 9100, refresh_interval: 5s}
+    relabel_configs: *names

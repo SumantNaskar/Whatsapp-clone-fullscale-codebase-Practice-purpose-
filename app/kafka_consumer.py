@@ -5,6 +5,7 @@ import sys
 import uuid
 from datetime import datetime
 from confluent_kafka import Consumer
+from app import metrics
 from app.config import KAFKA_BOOTSTRAP_SERVERS, MESSAGE_EVENTS_TOPIC
 from app.connection_manager import redis_client
 
@@ -39,11 +40,13 @@ async def process_message(group_id:str, raw, handle_event, parse=parse_event):
         try:
             if await redis_client.exists(processed_key):
                 return
-            await handle_event(event)
+            with metrics.handled.labels(group_id).time():
+                await handle_event(event)
             # Marked after the work: a crash in between repeats the event, but never loses it
             await redis_client.set(processed_key, 1, ex=PROCESSED_TTL_SECONDS)
             return
         except Exception as e:
+            metrics.failures.labels(group_id).inc()
             print(f"Event {event['event_id']} failed ({attempt+1}): "+repr(e))
             if attempt == MAX_ATTEMPTS - 1:
                 raise
@@ -85,6 +88,7 @@ def run_consumers(*consumers):
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 
     async def run_all():
+        metrics.serve()
         # If one fails, they all stop, and Docker restarts the process. Half a worker would be harder to notice
         await asyncio.gather(*consumers)
     # One event loop for the whole process: the async Redis client is tied to the loop it first runs on

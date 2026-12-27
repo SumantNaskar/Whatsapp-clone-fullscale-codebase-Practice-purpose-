@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.blocking import willing
-from app.config import CHANNEL_BATCHES_TOPIC
+from app.config import CHANNEL_BATCHES_TOPIC, CHANNEL_GROUP
 from app.connection_manager import manager
 from app.database import SessionLocal
 from app.events import envelope, load_subject
@@ -68,4 +68,4 @@ async def handle_batch(batch:dict):
 
 if __name__ == "__main__":
     print("Channel fan-out worker started")
-    run_consumer("channel-fan-out-consumer-group", handle_batch, topic=CHANNEL_BATCHES_TOPIC, parse=parse_batch)
+    run_consumer(CHANNEL_GROUP, handle_batch, topic=CHANNEL_BATCHES_TOPIC, parse=parse_batch)
