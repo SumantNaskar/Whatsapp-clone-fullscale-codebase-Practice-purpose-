@@ -1,0 +1,40 @@
+# When a person should look. Shown at http://localhost:9090/alerts and counted on the dashboard.
+#
+# "for" is how long a condition must last before it counts. Without it, every short peak would call somebody,
+# and people stop reading alerts that are usually nothing.
+groups:
+  - name: delivery
+    rules:
+      # Much waiting is no problem while it shrinks, and a short queue is no problem even if it grows
+      - alert: ConsumerLagGrowing
+        expr: whatsapp_consumer_lag > 20 and deriv(whatsapp_consumer_lag[1m]) > 0
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.group }} is {{ $value }} events behind, and falling further behind"
+          action: "Is the worker running? Look for \"Event failed\" in its log. If it is only slow, start more copies"
+
+      # No "for": the age already says how long this has lasted
+      - alert: OutboxStuck
+        expr: whatsapp_outbox_oldest_seconds > 10
+        labels: {severity: critical}
+        annotations:
+          summary: "An accepted message has waited {{ $value | humanizeDuration }} to be published"
+          action: "Is the relay running? Its log names the store it can't reach. Nothing is lost while messages wait"
+
+      - alert: DeliverySlow
+        expr: histogram_quantile(0.99, sum by (le) (rate(whatsapp_delivery_seconds_bucket[1m]))) > 1
+        for: 30s
+        labels: {severity: warning}
+        annotations:
+          summary: "1 in 100 messages takes longer than {{ $value | humanizeDuration }}"
+          action: "Open a slow message in Jaeger. The step before the largest gap is where it waits"
+
+      # The three rules above say nothing when there are no numbers, which looks just like good news
+      - alert: MeasurementsMissing
+        expr: absent(whatsapp_outbox_oldest_seconds) or absent(whatsapp_consumer_lag) or absent(whatsapp_delivery_seconds_count{job="gateway"})
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Some measurements are missing, so the other alerts can't be trusted"
+          action: "Is the monitor running? Its log names the store that it can't ask"

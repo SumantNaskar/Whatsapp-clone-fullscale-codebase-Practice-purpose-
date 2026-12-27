@@ -1,0 +1,64 @@
+# docker compose exec prometheus promtool test rules /etc/prometheus/alerts_test.yml
+# "0+5x20" reads: start at 0, then add 5, 20 times
+rule_files: [alerts.yml]
+evaluation_interval: 5s
+tests:
+  - name: lag that grows for long enough
+    interval: 5s
+    input_series:
+      - {series: 'whatsapp_consumer_lag{group="g"}', values: "0+5x30"}
+    alert_rule_test:
+      - {eval_time: 40s, alertname: ConsumerLagGrowing, exp_alerts: []}
+      - eval_time: 90s
+        alertname: ConsumerLagGrowing
+        exp_alerts:
+          - exp_labels: {severity: critical, group: g}
+            exp_annotations:
+              summary: "g is 90 events behind, and falling further behind"
+              action: "Is the worker running? Look for \"Event failed\" in its log. If it is only slow, start more copies"
+
+  - name: a long queue that shrinks, and a short one that grows
+    interval: 5s
+    input_series:
+      - {series: 'whatsapp_consumer_lag{group="shrinks"}', values: "5000-20x60"}
+      - {series: 'whatsapp_consumer_lag{group="short"}', values: "0 1 0 2 5 9 14 3 0 0 2 6 0 0 0 0 0"}
+    alert_rule_test:
+      - {eval_time: 60s, alertname: ConsumerLagGrowing, exp_alerts: []}
+      - {eval_time: 4m, alertname: ConsumerLagGrowing, exp_alerts: []}
+
+  - name: the outbox at 10 seconds, and past it
+    interval: 5s
+    input_series:
+      - {series: 'whatsapp_outbox_oldest_seconds{service="monitor"}', values: "0 5 10 15"}
+    alert_rule_test:
+      - {eval_time: 10s, alertname: OutboxStuck, exp_alerts: []}
+      - eval_time: 15s
+        alertname: OutboxStuck
+        exp_alerts:
+          - exp_labels: {severity: critical, service: monitor}
+            exp_annotations:
+              summary: "An accepted message has waited 15s to be published"
+              action: "Is the relay running? Its log names the store it can't reach. Nothing is lost while messages wait"
+
+  - name: 2 of 100 messages are slow, then 1 of 200
+    interval: 5s
+    input_series:
+      - {series: 'whatsapp_delivery_seconds_bucket{le="1"}', values: "0+98x30 2940+199x40"}
+      - {series: 'whatsapp_delivery_seconds_bucket{le="2.5"}', values: "0+100x30 3000+200x40"}
+      - {series: 'whatsapp_delivery_seconds_bucket{le="+Inf"}', values: "0+100x30 3000+200x40"}
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="DeliverySlow", alertstate="firing"})
+        eval_time: 2m
+        exp_samples: [{value: 1}]
+      - expr: count(ALERTS{alertname="DeliverySlow", alertstate="firing"})
+        eval_time: 5m
+        exp_samples: []
+
+  - name: nothing is measured
+    interval: 5s
+    input_series:
+      - {series: 'whatsapp_consumer_lag{group="g"}', values: "0x20"}
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="MeasurementsMissing", alertstate="firing"}) > bool 0
+        eval_time: 70s
+        exp_samples: [{value: 1}]

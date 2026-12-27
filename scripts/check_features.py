@@ -621,6 +621,34 @@ async def json_logs():
         ("offline-push", "Event handled"), ("gateway-b", "Delivered")})
     check("what Alice wrote is in none of them", text not in "".join(lines))
 
+@feature
+async def alerts():
+    """Takes about two minutes, because an alert waits to see whether a problem lasts."""
+    print(compose("exec", "prometheus", "promtool", "test", "rules", "/etc/prometheus/alerts_test.yml").strip())
+    def firing(name):
+        return eventually(f"ALERTS{{alertname='{name}', alertstate='firing'}}", bool, 120)
+    check("nothing fires on a healthy system", not await prometheus("ALERTS{alertstate='firing'}"))
+    alice, bob = await new_people("alice", "bob")
+    chat = await new_chat(alice, bob)
+    async def keep_sending():
+        async for n in steady(3):
+            await alice.send(chat, unique(str(n)))
+    async with alice, bob:
+        sending = asyncio.create_task(keep_sending())
+        try:
+            compose("stop", "relay")
+            check("the relay stops: OutboxStuck", await firing("OutboxStuck"))
+            compose("start", "relay")
+            compose("stop", "fanout")
+            check("the fan-out stops: ConsumerLagGrowing", await firing("ConsumerLagGrowing"))
+            compose("start", "fanout")
+            check("it delivers what waited, late: DeliverySlow", await firing("DeliverySlow"))
+        finally:
+            compose("start", "relay", "fanout")
+            sending.cancel()
+        await wait_until(lambda: set(alice.acked) <= set(bob.received), 30)
+        check(f"and all {len(alice.acked)} messages arrived", set(alice.acked) <= set(bob.received))
+
 # ---------------------------------------------------------------------------------------------------
 
 async def main(wanted:list):

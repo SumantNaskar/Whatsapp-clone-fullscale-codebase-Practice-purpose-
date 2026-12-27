@@ -307,8 +307,8 @@
   {
    "id": 6,
    "type": "stat",
-   "title": "Down",
-   "description": "Of the processes Prometheus knows",
+   "title": "Alerts firing",
+   "description": "Details at localhost:9090/alerts",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -360,7 +360,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "count(up == 0) or vector(0)",
+     "expr": "count(ALERTS{alertstate=\"firing\"}) or vector(0)",
      "legendFormat": ""
     }
    ]
