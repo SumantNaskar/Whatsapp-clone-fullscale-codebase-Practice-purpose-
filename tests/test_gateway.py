@@ -85,7 +85,7 @@ def test_socket_is_registered_before_it_is_accepted(redis):
     class Socket:
         async def accept(self):
             registered_at_accept.append(redis.get("conn:2:phone"))
-    asyncio.run(connection_manager.ConnectionManager().connect(2, "phone", Socket()))
+    asyncio.run(connection_manager.ConnectionManager().connect(2, "phone", Socket(), "login"))
     assert registered_at_accept == ["gateway-local"]
 
 def test_listener_recovers_when_redis_drops(client, redis, monkeypatch):

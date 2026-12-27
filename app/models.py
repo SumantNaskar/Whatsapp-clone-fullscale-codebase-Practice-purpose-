@@ -13,6 +13,25 @@ class User(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
+class LoginSession(Base):
+    """One login on one device. Ending it makes all its tokens useless. See app/logins.py."""
+    __tablename__ = "login_sessions"
+
+    id = Column(Uuid, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    last_used_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+
+class RefreshToken(Base):
+    """Used ones are kept until they expire, because seeing one again means that it was stolen."""
+    __tablename__ = "refresh_tokens"
+
+    token_hash = Column(String(64), primary_key=True)
+    session_id = Column(Uuid, ForeignKey("login_sessions.id"), index=True, nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+
 class UserProfile(Base):
     """What a user shows about themselves. Created when they first change something."""
     __tablename__ = "user_profiles"
@@ -100,6 +119,7 @@ class PushToken(Base):
     device_id = Column(String(64), nullable=False)
     platform = Column(String(10), nullable=False)
     push_token = Column(String(512), nullable=False)
+    session_id = Column(Uuid, index=True, nullable=True)  # The login that registered it, and ends with it
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 class OutboxEvent(Base):

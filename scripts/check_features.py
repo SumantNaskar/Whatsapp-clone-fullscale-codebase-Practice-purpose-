@@ -383,6 +383,35 @@ async def rate_limit():
         await asyncio.sleep(max(e["retry_after_ms"] for e in refused)/1000 + 0.2)
         check("after waiting, a refused message goes through", await alice.say(chat, refused[0]["client_msg_id"]))
 
+@feature
+async def logins():
+    (alice,) = await new_people("alice")
+    async def login_again(gateway):
+        async with httpx.AsyncClient(base_url=FRONT_DOOR, timeout=30) as http:
+            response = await http.post("/auth/login", json={"username": alice.name, "password": "check-password"})
+        return Person(response.json(), gateway)
+    async def refresh(tokens):
+        async with httpx.AsyncClient(base_url=FRONT_DOOR, timeout=30) as http:
+            return await http.post("/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
+    lost, mine, third = [await login_again(g) for g in (*GATEWAYS, GATEWAYS[0])]
+    lost.device_id, mine.device_id = "lost-phone", "laptop"
+    async with lost, mine:
+        (lost_id,) = [s["id"] for s in await lost.api("GET", "/auth/sessions") if s["current"]]
+        await mine.api("DELETE", f"/auth/sessions/{lost_id}")
+        await asyncio.wait_for(lost.socket.wait_closed(), 5)
+        check("ending the lost phone's login closes its socket", lost.socket.close_code == 4001)
+        await lost.api("GET", "/chats", expect=401)
+        check("its access token stops working at once, long before it expires", (await refresh(lost.user)).status_code == 401)
+        chat = await new_chat(mine, *await new_people("bob"))
+        check("the laptop isn't affected", await mine.say(chat, unique("still here")))
+
+    answers = await asyncio.gather(*[refresh(third.user) for _ in range(10)])
+    winners = [a.json() for a in answers if a.status_code == 200]
+    check(f"of ten uses of one refresh token at once, {len(winners)} succeeds", len(winners) == 1)
+    third.user = winners[0]
+    await third.api("GET", "/chats", expect=401)
+    check("and since a second use means theft, that login has ended", (await refresh(winners[0])).status_code == 401)
+
 # ---------------------------------------------------------------------------------------------------
 
 async def main(wanted:list):

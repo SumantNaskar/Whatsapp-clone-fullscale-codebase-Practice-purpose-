@@ -8,6 +8,7 @@ the shared part:
     last_seen:{user}           Unix time of the last disconnect
     gateway-channel:{gateway}  Pub/Sub channel each gateway listens on, for chats
     gateway-bulk:{gateway}     the same for channel posts, so they can't hold up chats
+    gateway-control            every gateway listens: login sessions that have ended
 """
 import asyncio
 import json
@@ -36,13 +37,29 @@ def _registry_key(user_id:int, device_id:str):
 class ConnectionManager:
     def __init__(self):
         self.local_connection:dict[tuple, WebSocket] = {}
+        self.sessions:dict[tuple, str] = {}   # which login each local socket belongs to
 
     async def start_pubsub_listener(self):
-        # Two lanes. With one, a chat message would wait behind every channel batch before it
+        # Separate lanes. With one, a chat message would wait behind every channel batch before it
         await asyncio.gather(
             self._listen("gateway-channel:"+GATEWAY_ID, self._on_chat_payload),
-            self._listen("gateway-bulk:"+GATEWAY_ID, self._on_bulk_payload)
+            self._listen("gateway-bulk:"+GATEWAY_ID, self._on_bulk_payload),
+            self._listen("gateway-control", self._on_control_payload)
         )
+
+    async def close_session(self, session_id):
+        """Close a login's sockets, on whichever gateway they are."""
+        await redis_client.publish("gateway-control", json.dumps({"ended": str(session_id)}))
+
+    async def _on_control_payload(self, payload:dict):
+        ended = [key for key, session_id in self.sessions.items() if session_id == payload["ended"]]
+        for key in ended:
+            websocket = self.local_connection[key]
+            await self.disconnect(*key, websocket)
+            try:
+                await websocket.close(4001)
+            except Exception:
+                pass  # It was already gone
 
     async def _on_chat_payload(self, payload:dict):
         await self._deliver_local(payload["user_id"], payload["device_id"], payload["envelope"])
@@ -71,7 +88,7 @@ class ConnectionManager:
                 print("Pubsub listener lost Redis, reconnecting: "+repr(e))
                 await asyncio.sleep(1)
 
-    async def connect(self, user_id:int, device_id:str, websocket:WebSocket):
+    async def connect(self, user_id:int, device_id:str, websocket:WebSocket, session_id):
         # Register first, accept second. Once accepted, the client loads its history and trusts the
         # socket for everything after that. If messages were still being routed to its old gateway,
         # one could arrive after the history was read and before the switch, and nobody would notice.
@@ -82,6 +99,7 @@ class ConnectionManager:
         await websocket.accept()
         replaced = self.local_connection.get((user_id, device_id))
         self.local_connection[(user_id, device_id)] = websocket
+        self.sessions[(user_id, device_id)] = str(session_id)
 
         if replaced is not None:
             try:
@@ -94,6 +112,7 @@ class ConnectionManager:
         if self.local_connection.get((user_id, device_id)) is not websocket:
             return
         del self.local_connection[(user_id, device_id)]
+        self.sessions.pop((user_id, device_id), None)
 
         # The device may already have reconnected through another gateway
         if await redis_client.get(_registry_key(user_id, device_id)) in (GATEWAY_ID, None):

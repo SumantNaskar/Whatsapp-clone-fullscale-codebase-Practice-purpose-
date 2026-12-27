@@ -5,12 +5,13 @@ connection on this process. Each call opens its own short session: a session hel
 life of the socket would use up the connection pool after a handful of users.
 """
 import asyncio
+import time
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Query
 from pydantic import ValidationError
 
 from app.database import SessionLocal
 from app.models import ChatMember
-from app.auth import get_current_user_ws_token
+from app.auth import check_token, session_stands
 from app.blocking import may_not_send, who_blocked
 from app.connection_manager import manager
 from app.cassandra_db import get_message
@@ -25,10 +26,17 @@ router = APIRouter()
 
 # Catching up reads the log of every chat, so it counts as several messages
 SYNC_COST = 5
+# How long a socket can outlive its login if Redis loses the notice. PINGs keep the loop turning
+SESSION_RECHECK_SECONDS = 300
 
 def authenticate(token:str):
     with SessionLocal() as db:
-        return get_current_user_ws_token(token, db).id
+        login = check_token(token, db)
+        return login.user.id, login.session_id
+
+def still_logged_in(session_id):
+    with SessionLocal() as db:
+        return session_stands(session_id, db)
 
 def look_up_chat(chat_id:int, user_id:int):
     """Who is in the chat, and whether a block stops this user from sending there."""
@@ -70,14 +78,23 @@ def save_change(user_id:int, envelope, message):
 @router.websocket("/ws")
 async def websocket_endpoint(websocket:WebSocket, token:str=Query(...), device_id:str=Query(..., max_length=64)):
     try:
-        user_id = await asyncio.to_thread(authenticate, token)
+        user_id, session_id = await asyncio.to_thread(authenticate, token)
     except HTTPException:
         await websocket.close(4001)
         return
 
     try:
-        await manager.connect(user_id, device_id, websocket)
+        await manager.connect(user_id, device_id, websocket, session_id)
+        # Ending a session tells every gateway to close its sockets. A logout between the check above and the
+        # registration would have found nothing to close, so look once more now that this socket can be found.
+        # The same check later covers a notice that got lost
+        recheck_at = 0
         while True:
+            if time.monotonic() >= recheck_at:
+                if not await asyncio.to_thread(still_logged_in, session_id):
+                    await websocket.close(4001)
+                    return
+                recheck_at = time.monotonic() + SESSION_RECHECK_SECONDS
             raw = await websocket.receive_text()
             try:
                 envelope = ClientEnvelope.validate_json(raw)

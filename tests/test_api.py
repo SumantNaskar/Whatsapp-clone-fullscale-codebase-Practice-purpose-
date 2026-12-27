@@ -9,7 +9,7 @@ import pytest
 from botocore.exceptions import EndpointConnectionError
 from jose import jwt
 from app import auth, models, routes
-from tests.conftest import headers
+from tests.conftest import headers, session_of, token
 
 def signed(**claims):
     claims = {"exp": datetime.now(timezone.utc) + timedelta(hours=1), **claims}
@@ -27,15 +27,20 @@ def test_register_login_and_use_the_token(client):
 def test_password_rules(client, password):
     assert client.post("/auth/register", json={"username": "carol", "password": password}).status_code == 422
 
-@pytest.mark.parametrize("token", [
-    "garbage", signed(user_id=1), signed(sub="abc"), signed(sub="99"),
-    signed(sub="1", exp=datetime.now(timezone.utc) - timedelta(hours=1))
+SESSION = str(session_of(1))
+
+@pytest.mark.parametrize("bad", [
+    "garbage", signed(user_id=1), signed(sub="abc", sid=SESSION), signed(sub="99", sid=SESSION),
+    signed(sub="1"), signed(sub="1", sid="abc"),
+    signed(sub="1", sid=str(session_of(2))),  # somebody else's session
+    signed(sub="1", sid=SESSION, exp=datetime.now(timezone.utc) - timedelta(hours=1))
 ])
-def test_bad_tokens_get_401(client, token):
-    assert client.get("/chats", headers={"Authorization": "Bearer "+token}).status_code == 401
+def test_bad_tokens_get_401(client, bad):
+    assert client.get("/chats", headers={"Authorization": "Bearer "+signed(sub="1", sid=SESSION)}).status_code == 200
+    assert client.get("/chats", headers={"Authorization": "Bearer "+bad}).status_code == 401
 
 def test_token_lasts_an_hour():
-    expires = jwt.get_unverified_claims(auth.create_access_token(1, "x"))["exp"]
+    expires = jwt.get_unverified_claims(token(1))["exp"]
     assert 3500 < expires - datetime.now(timezone.utc).timestamp() <= 3600
 
 def test_app_refuses_to_start_without_a_secret_key():

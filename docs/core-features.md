@@ -737,3 +737,80 @@ one user, more than the limit now allows, so ten users share that rate.
 the leaky bucket, a close relative. Berenson et al. (1995), as in chapter 4, on lost updates.
 
 ---
+
+## 11. Logging out: a signed token can't be unsigned
+
+**Problem.** A login token is a signed statement: "this is user 7, until 15:00". Any gateway can verify it with the key alone, with no
+lookup. That is its beauty and its flaw. When a phone is stolen at 14:10, the statement remains true and correctly signed until
+15:00. Until now, "logging out" could only mean that the app forgets its token. A thief's copy doesn't forget.
+
+**Definitions.** *Stateless* verification depends only on the token. *Stateful* verification also consults something that can change. To
+*revoke* is to end a permission before it expires by itself. A *bearer token* works for whoever holds it. *Rotation* means that every use
+of a token replaces it with a new one.
+
+**The dilemma.** Stateless verification and immediate revocation exclude each other. If a verifier consults nothing that can change, then
+its answer can't change either. ∎ So each system chooses where to stand:
+
+| Design | Lookup per request | A stolen token works for |
+|---|---|---|
+| Stateless only | None | Up to its full lifetime |
+| Short tokens, plus a stateful refresh | None, one per refresh | Up to one short lifetime |
+| **Session checked every time (ours)** | One | Nothing, after revocation |
+
+We chose the last, for a plain reason: every request already loaded the user from Postgres. Joining the session into that same query
+costs next to nothing. A service that verifies millions of tokens a second without touching a database would choose the second.
+*The right answer depends on what you were paying anyway.*
+
+**Design.** A login creates a row in `login_sessions`. Two tokens refer to it:
+
+| | Access token | Refresh token |
+|---|---|---|
+| Sent with | Every request | Only `POST /auth/refresh` |
+| Lives for | 1 hour | 30 days, and works **once** |
+| Stored on the server | No | Only its hash |
+
+Why two? The access token travels constantly and has many chances to leak, so it is short-lived. The refresh token lasts long, so it travels
+rarely.
+
+**Theft reveals itself.** Suppose a thief copies the refresh token. Sooner or later both the thief and the owner's app use it, in some order.
+The first gets a new pair, and the second presents a token that has been used. The server can't tell who is who. It knows, however, that *two
+parties hold the same secret*, which must never happen. So it ends the session for both, and only the owner can log in again, because only
+the owner knows the password.
+
+This depends on noticing a second use even if both arrive at the same instant. "Look whether it's used, then mark it" would be chapter 10's
+lost update. It is one statement instead, and Postgres lets a single request win:
+
+```sql
+UPDATE refresh_tokens SET used_at = now()
+WHERE token_hash = ... AND used_at IS NULL AND expires_at > now() RETURNING session_id
+```
+
+**Sockets are different.** A WebSocket checks its token once, when it opens, and then stays open for days. Revoking must therefore *reach* it.
+The gateway that handles the logout announces the ended session on a Redis channel that all gateways listen to, and each closes the
+sockets it holds. Two gaps remain, and each needs its own answer:
+
+1. *The socket that is just being opened.* The token is checked, then the logout looks for sockets and finds none, and then the socket is
+   registered. So the gateway checks the session **again after registering**. Why is that enough? Either the registration came before the
+   announcement, and then the announcement finds the socket. Or it came after, and then the second check, which comes later still, sees the
+   session already ended. There is no third case. *Register first, then check* is a pattern worth remembering.
+2. *The lost announcement.* Redis Pub/Sub promises nothing. So each socket's session is looked up again every five minutes. The
+   announcement makes revocation fast, and the recheck makes it certain.
+
+**Cost.** Everyone had to log in again after this change, because older tokens name no session. Rotation has a price as well: if the reply to a
+refresh is lost on a bad connection, the app holds a used token, and its next attempt looks like theft. It must log in again. We accept a
+false alarm over a missed theft.
+
+**Evidence.** `tests/test_logins.py` contains a test for each gap. On the real servers, ten simultaneous uses of one refresh token give exactly
+one success, and then the session ends.
+
+**Exercises.**
+1. Remove the second check in `websocket_endpoint`. Which test fails? Draw the timeline.
+2. Accept a used refresh token for another 10 seconds, returning the same new pair, to fix the lost reply. What has to be stored, and what does a
+   thief gain?
+3. "Change password" should end all sessions except the current one. Build it. What about a login that is in progress at that moment?
+
+**Further reading.** RFC 7519 (JSON Web Tokens) and RFC 9700, *Best Current Practice for OAuth 2.0 Security* (2025), on refresh token rotation.
+Leslie Lamport, *A New Solution of Dijkstra's Concurrent Programming Problem* (1974), whose bakery algorithm rests on "announce first, then
+look".
+
+---

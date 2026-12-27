@@ -71,3 +71,5 @@
 [x] tests/test_delivery.py: a failed check left consumers running, so the test run never ended instead of reporting the failure. Cleaning up on every path.
 [x] blocking.py: the workers imported the login code and crashed at startup, because they aren't given the secret key. All tests passed; only the real servers showed it. Least privilege, and testing the real thing.
 [x] websocket.py: one account could send without limit and slow everybody down. Now a token bucket per person. Fairness and overload protection.
+[x] auth.py: logging out was impossible. A stolen token worked until it expired, and an open socket for as long as it stayed open. Stateless and stateful trust.
+[x] offline_push_consumer.py: a phone kept getting notifications for an account that was no longer logged in on it. Lifetimes that belong together.

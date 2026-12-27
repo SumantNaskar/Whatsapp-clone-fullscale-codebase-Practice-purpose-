@@ -10,8 +10,8 @@ import uuid
 
 from app.database import get_db
 from app.models import Block, User, Chat, ChatMember, Channel, ChannelSubscriber, DeviceKey, PushToken
-from app.schemas import UserCreate, UserLogin, ChatCreate, ChannelCreate, Token, ChatOut
-from app.auth import hash_password, verify_password, create_access_token, get_current_user
+from app.schemas import ChatCreate, ChannelCreate, ChatOut
+from app.auth import Login, get_current_user, get_login
 from app.blocking import blocks_by_viewer, either_blocked, for_viewer, who_blocked
 from app.connection_manager import manager
 from app.cassandra_db import get_chat_history as cassandra_get_history, get_message
@@ -21,31 +21,6 @@ from app.media import generate_upload_url, generate_download_url, ensure_bucket_
 from app.outbox import add_event
 
 router = APIRouter()
-
-@router.post("/auth/register", response_model=Token, status_code=201)
-def register(payload:UserCreate, db:Session=Depends(get_db)):
-    existing = db.query(User).filter(User.username == payload.username).first()
-    if existing:
-        raise HTTPException(status_code=409, detail="Username taken")
-    user = User(username=payload.username, password_hash=hash_password(payload.password))
-    db.add(user)
-    try:
-        db.commit()
-    except IntegrityError:
-        # Someone else took the name between the check above and this commit
-        db.rollback()
-        raise HTTPException(status_code=409, detail="Username taken")
-    db.refresh(user)
-    token = create_access_token(user.id, user.username)
-    return Token(access_token=token, user_id=user.id, username=user.username)
-
-@router.post("/auth/login", response_model=Token)
-def login(payload:UserLogin, db:Session=Depends(get_db)):
-    user = db.query(User).filter(User.username==payload.username).first()
-    if not user or not verify_password(plain_password=payload.password, hashed_password=user.password_hash):
-        raise HTTPException(status_code=401, detail="Invalid username or password")
-    token = create_access_token(user_id=user.id, username=payload.username)
-    return Token(access_token=token, user_id=user.id, username=user.username)
 
 @router.post("/chats", response_model=ChatOut, status_code=201)
 def create_chat(payload:ChatCreate, current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
@@ -256,18 +231,19 @@ class PushTokenRegister(BaseModel):
     push_token:str = Field(max_length=512)
 
 @router.post("/device/push-token")
-def register_push_token(payload:PushTokenRegister, current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
+def register_push_token(payload:PushTokenRegister, login:Login=Depends(get_login), db:Session=Depends(get_db)):
     # One token per device, or the user would get every notification twice
     record = db.query(PushToken).filter(
-        PushToken.user_id == current_user.id, PushToken.device_id == payload.device_id
+        PushToken.user_id == login.user.id, PushToken.device_id == payload.device_id
     ).first()
     if record:
         record.platform = payload.platform
         record.push_token = payload.push_token
+        record.session_id = login.session_id
     else:
         db.add(PushToken(
-            user_id=current_user.id, device_id=payload.device_id,
-            platform=payload.platform, push_token=payload.push_token
+            user_id=login.user.id, device_id=payload.device_id,
+            platform=payload.platform, push_token=payload.push_token, session_id=login.session_id
         ))
     db.commit()
     return {"status": "registered"}

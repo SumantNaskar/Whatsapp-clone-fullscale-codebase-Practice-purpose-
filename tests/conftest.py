@@ -5,6 +5,7 @@ os.environ["SECRET_KEY"] = "test-key"
 
 import time
 from unittest.mock import patch
+from uuid import UUID
 
 import fakeredis
 import pytest
@@ -45,6 +46,7 @@ def sessions(tmp_path, monkeypatch):
     with factory() as db:
         password_hash = auth.hash_password("password1")
         db.add_all(models.User(username=n, password_hash=password_hash) for n in ("alice", "bob", "eve"))
+        db.add_all(models.LoginSession(id=session_of(u), user_id=u) for u in (1, 2, 3))
         db.add(models.Chat(is_group=False))
         db.flush()
         db.add_all(models.ChatMember(chat_id=1, user_id=u) for u in (1, 2))
@@ -79,8 +81,14 @@ def client(sessions, cassandra, redis, monkeypatch):
             assert wait_for(lambda: redis.pubsub_numsub("gateway-channel:gateway-local")[0][1] == 1)
             yield test_client
 
+def session_of(user_id):
+    return UUID(int=user_id)
+
+def token(user_id):
+    return auth.create_access_token(user_id, "x", session_of(user_id))
+
 def headers(user_id):
-    return {"Authorization": "Bearer "+auth.create_access_token(user_id, "x")}
+    return {"Authorization": "Bearer "+token(user_id)}
 
 def ws_url(user_id, device_id="phone"):
-    return f"/ws?token={auth.create_access_token(user_id, 'x')}&device_id={device_id}"
+    return f"/ws?token={token(user_id)}&device_id={device_id}"

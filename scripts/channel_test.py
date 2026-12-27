@@ -38,6 +38,9 @@ def add_subscribers(chat_id:int, count:int, as_group:bool):
         ), {"prefix": f"sub-{uuid.uuid4().hex[:8]}-", "hash": hash_password(uuid.uuid4().hex), "count": count}).all()
         db.execute(text(f"INSERT INTO {joining} SELECT :chat_id, unnest(CAST(:ids AS int[]))"),
                    {"chat_id": chat_id, "ids": user_ids})
+        # Each needs a login session, and gives its own id to it so that no list of them is needed
+        db.execute(text("INSERT INTO login_sessions (id, user_id) SELECT CAST(lpad(to_hex(u), 32, '0') AS uuid), u "
+                        "FROM unnest(CAST(:ids AS int[])) u"), {"ids": user_ids})
         db.commit()
     return user_ids
 
@@ -79,7 +82,7 @@ async def main(subscribers:int, posts:int, as_group:bool):
     user_ids = add_subscribers(chat_id, subscribers, as_group)
 
     started = time.perf_counter()
-    swarm = Swarm([(GATEWAYS[n % 2], 8000, f"/ws?token={create_access_token(user_id, 'sub')}&device_id=phone")
+    swarm = Swarm([(GATEWAYS[n % 2], 8000, f"/ws?token={create_access_token(user_id, 'sub', uuid.UUID(int=user_id))}&device_id=phone")
                    for n, user_id in enumerate(user_ids)], SWARM_PROCESSES)
     online = await asyncio.to_thread(swarm.connected)
     print(f"{online} of {subscribers} subscribers online after {time.perf_counter()-started:.0f} s", file=sys.stderr)
