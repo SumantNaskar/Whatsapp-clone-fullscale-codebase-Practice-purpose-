@@ -535,8 +535,8 @@ behind (Cassandra), and presence is only ever a good guess (Redis).
 Good next exercises, roughly easiest first:
 
 1. **Dead letters.** Malformed events are only logged. Send them to a second topic.
-2. **Observability.** `print` isn't enough. Measure the outbox's oldest unpublished row and the
-   consumer lag, and pass one id through every step.
+2. **Alerts that reach somebody.** Prometheus decides when to raise an alert (see [Observability](observability.md)),
+   but nobody is told. Add Alertmanager, and group alerts so that one failure sends one message.
 3. **Schema changes.** `app/migrations.py` runs a list of steps in order. Replace it with Alembic, and find out
    what that adds.
 4. **Atomic cleanup.** `disconnect` reads a Redis key and then deletes it. Make that one step with a
