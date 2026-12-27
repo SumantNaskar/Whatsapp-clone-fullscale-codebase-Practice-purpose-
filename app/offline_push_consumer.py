@@ -1,65 +1,65 @@
-import json 
+"""Notifies the people a live message can't reach, because none of their devices is connected.
+
+It reads the same two topics as the live fan-out, in consumer groups of its own. Kafka keeps a separate
+position for each group, so neither path knows about the other and neither can slow the other down.
+
+Run it with: python -m app.offline_push_consumer
+"""
 import asyncio
-from confluent_kafka import Consumer
-from app.config import KAFKA_BOOTSTRAP_SERVERS
-from app.database import SessionLocal
-from app.models import ChatMember, PushToken
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.blocking import willing
+from app.channel_fanout import parse_batch, subscribers_in
+from app.config import CHANNEL_BATCHES_TOPIC, PUSH_PROVIDER
 from app.connection_manager import manager
-from app.push_notification import get_provider
+from app.database import SessionLocal
+from app.events import sent_since
+from app.kafka_consumer import consume, run_consumers
+from app.models import Chat, ChatMember, PushToken, UserProfile
+from app.push_notification import get_provider, use_fake_providers
 
-def run():
-    consumer = Consumer({
-        "bootstrap.servers": KAFKA_BOOTSTRAP_SERVERS,
-        "group.id": "offline-fan-out-consumer-group",
-        "auto.offset.reset": "earliest"
-    })
-    consumer.subscribe()
+async def notify_offline(db:Session, user_ids:list, title:str, body:str, data:dict):
+    online = await manager.online_among(user_ids)
+    # The status is read now, not when the message was sent: what matters is whether they mind being disturbed now
+    silent = set(db.scalars(select(UserProfile.user_id).where(
+        UserProfile.user_id.in_(user_ids), UserProfile.status_kind == "do_not_disturb")))
+    offline = [user_id for user_id in user_ids if user_id not in online | silent]
+    for token in db.query(PushToken).filter(PushToken.user_id.in_(offline)):
+        try:
+            result = get_provider(token.platform).send(
+                device_token=token.push_token, title=title, body=body, data=data
+            )
+            if asyncio.iscoroutine(result):
+                await result
+        except Exception as e:
+            # One bad token mustn't cost everyone after it their notification
+            print(f"Push to user {token.user_id} failed: {e!r}")
 
-    print("Started offline push fan out to consumer")
-
-    
-    while True:
-        msg = consumer.poll(1.0)
-        if msg is None:
-            continue
-        elif msg.error():
-            print("error", msg.error())
-            continue
-
-        event = json.loads(msg.value())
-        asyncio.run(handle_event(event))
-
-async def handle_event(event):
+async def handle_event(event:dict):
+    if event["kind"] != "MESSAGE":
+        return
     chat_id = event["chat_id"]
-    sender_id = event["sender_id"]
+    with SessionLocal() as db:
+        # A channel's only member is its owner, so channel posts notify nobody here
+        others = [user_id for user_id, joined in db.query(ChatMember.user_id, ChatMember.created_at).filter(
+            ChatMember.chat_id == chat_id, ChatMember.user_id != event["sender_id"]) if sent_since(event, joined)]
+        await notify_offline(db, willing(db, others, event), "New message", "You have a new message", {"chat_id": chat_id})
 
-    db = SessionLocal
-    try:
-        other_members = db.query.filter(ChatMember.chat_id == chat_id,
-                                 ChatMember.user_id != sender_id).all()
+async def handle_batch(batch:dict):
+    """One range of a channel's subscribers, the same job the live channel worker gets."""
+    if batch["kind"] != "MESSAGE":
+        return
+    chat_id = batch["chat_id"]
+    with SessionLocal() as db:
+        await notify_offline(db, willing(db, subscribers_in(db, batch), batch), db.get(Chat, chat_id).title,
+                             "New post", {"chat_id": chat_id})
 
-        for member in other_members:
-            online = await manager.is_online(member.user_id)
-            if online:
-                continue
-
-            tokens = db.query(PushToken).filter(PushToken.user_id == member.usser_id).all()
-            for token_record in tokens:
-                try:
-                    provider = get_provider(token_record.platform)
-                    result = provider.send(
-                    device_token = token_record.push_token,
-                    title = "New Notification",
-                    body = "You have new message",
-                    data = {"chat_id",chat_id}    
-                    )
-                    if asyncio.iscoroutine(result):
-                        await result
-                    print("Push sent to user:"+str(member.user_id))
-                except Exception as e:
-                    print("Push failed:"+ str(e))
-    finally:
-        db.close()
-
-if "__name__" == "__main__":
-    run()
+if __name__ == "__main__":
+    print("Offline push consumer started")
+    if PUSH_PROVIDER == "fake":
+        use_fake_providers()
+    run_consumers(
+        consume("offline-fan-out-consumer-group", handle_event),
+        consume("offline-channel-consumer-group", handle_batch, topic=CHANNEL_BATCHES_TOPIC, parse=parse_batch)
+    )

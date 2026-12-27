@@ -1,0 +1,16 @@
+# Tested together on Python 3.11. cassandra-driver doesn't import on Python 3.12 or later.
+fastapi==0.168.5
+uvicorn[standard]==0.58.0
+pydantic==2.14.4
+SQLAlchemy==2.1.10
+psycopg[binary]==3.3.11
+redis==8.2.1
+cassandra-driver==3.30.0
+confluent-kafka==2.16.2
+boto3==1.45.8
+python-jose==3.5.0
+passlib==1.9.6
+bcrypt==4.0.1
+PyNaCl==1.6.2
+firebase-admin==7.8.0
+aioapns==4.0

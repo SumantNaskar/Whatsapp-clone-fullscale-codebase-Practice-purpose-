@@ -1,0 +1,468 @@
+"""Tries every feature on the running system, through the same doors a real app would use.
+
+The tests in tests/ replace the servers with fakes, so they can't show that the real ones agree.
+Start everything with "docker compose up -d --build --wait", then run:
+    python -m scripts.check_features              every feature
+    python -m scripts.check_features push         only those whose name contains "push"
+"""
+import asyncio
+import json
+import sys
+import time
+import uuid
+from contextlib import AsyncExitStack
+import httpx
+from websockets.asyncio.client import connect
+
+from scripts.live import FRONT_DOOR, GATEWAYS, Client, compose, sql, steady, wait_until
+
+CHECKS = []
+results = []
+
+def feature(function):
+    CHECKS.append(function)
+    return function
+
+def check(what:str, passed):
+    results.append(bool(passed))
+    print(f"  {'PASS' if passed else 'FAIL'}  {what}")
+
+class Person(Client):
+    """A user with an app: REST calls through nginx, a socket on one gateway, and every envelope kept."""
+
+    def __init__(self, user:dict, gateway:str):
+        super().__init__(user, gateway)
+        self.id = user["user_id"]
+        self.name = user["username"]
+        self.envelopes = []
+        self.positions = {}   # chat_id -> the latest "at" seen there
+        self.synced = True
+
+    def on_envelope(self, envelope:dict):
+        self.envelopes.append(envelope)
+        super().on_envelope(envelope)
+        if envelope["type"] == "SYNC_DONE":
+            self.synced = True
+        # While catching up, live events can be ahead of missed ones, so positions stay where they are
+        if self.synced:
+            self.move_on(envelope)
+
+    def move_on(self, envelope:dict):
+        if "at" in envelope:
+            chat_id = envelope["chat_id"]
+            self.positions[chat_id] = max(envelope["at"], self.positions.get(chat_id, ""))
+
+    async def sync(self):
+        """Ask for everything missed since last time, and return it without repeats."""
+        self.synced, start = False, len(self.envelopes)
+        known = {e.get("event_id") for e in self.envelopes}
+        await self.socket.send(json.dumps({"type": "SYNC", "cursors": self.positions}))
+        if not await wait_until(lambda: self.synced, 30):
+            raise RuntimeError("SYNC was never finished")
+        fresh = {e["event_id"]: e for e in self.envelopes[start:] if "event_id" in e and e["event_id"] not in known}
+        for envelope in fresh.values():
+            self.move_on(envelope)
+        return list(fresh.values())
+
+    async def api(self, method:str, path:str, body:dict=None, expect:int=None, **options):
+        async with httpx.AsyncClient(base_url=FRONT_DOOR, timeout=30) as http:
+            response = await http.request(method, path, json=body, headers={
+                "Authorization": "Bearer "+self.user["access_token"]}, **options)
+        if expect is None:
+            response.raise_for_status()
+        elif response.status_code != expect:
+            raise RuntimeError(f"{method} {path} gave {response.status_code}, not {expect}: {response.text}")
+        return response.json()
+
+    async def got(self, kind:str, seconds:float=15, **fields):
+        """Wait for an envelope of this type with these fields. Returns None if it never comes."""
+        def find():
+            return next((e for e in self.envelopes if e["type"] == kind
+                         and all(e.get(k) == v for k, v in fields.items())), None)
+        await wait_until(find, seconds)
+        return find()
+
+    async def say(self, chat_id:int, text:str):
+        """Send a message and return its ACK."""
+        await self.send(chat_id, text)
+        return await self.got("ACK", client_msg_id=text)
+
+    async def do(self, kind:str, chat_id:int, message:dict, **fields):
+        """Do something to an earlier message, named by its ACK or envelope. Returns the ACK or ERROR."""
+        ours = uuid.uuid4().hex
+        await self.socket.send(json.dumps({
+            "type": kind, "chat_id": chat_id, "client_msg_id": ours, "sent_at": message["sent_at"],
+            "msg_id": message.get("msg_id") or message["message_id"], **fields}))
+        await wait_until(lambda: any(e.get("client_msg_id") == ours for e in self.envelopes), 15)
+        return next(e for e in self.envelopes if e.get("client_msg_id") == ours)
+
+async def new_people(*names:str):
+    """Register people, on alternating gateways. They aren't connected until used with "async with"."""
+    people = []
+    async with httpx.AsyncClient(base_url=FRONT_DOOR, timeout=30) as http:
+        for n, name in enumerate(names):
+            response = await http.post("/auth/register", json={
+                "username": f"{name}-{uuid.uuid4().hex[:10]}", "password": "check-password"})
+            response.raise_for_status()
+            people.append(Person(response.json(), GATEWAYS[n % 2]))
+    return people
+
+async def new_chat(owner:Person, *others:Person, title:str=None):
+    body = {"member_usernames": [p.name for p in others], "is_group": title is not None, "title": title}
+    return (await owner.api("POST", "/chats", body))["id"]
+
+def unique(text:str):
+    return f"{text} {uuid.uuid4().hex[:6]}"
+
+# ---------------------------------------------------------------------------------------------------
+
+@feature
+async def push_notifications():
+    owner, online, offline = await new_people("owner", "online", "offline")
+    title = unique("News")
+    channel = (await owner.api("POST", "/channels", {"title": title}))["id"]
+    tokens = {}
+    for reader in (online, offline):
+        await reader.api("PUT", f"/channels/{channel}/subscription")
+        tokens[reader] = uuid.uuid4().hex
+        await reader.api("POST", "/device/push-token",
+                         {"device_id": "demo", "platform": "android", "push_token": tokens[reader]})
+    async with owner, online:
+        await owner.say(channel, unique("post"))
+        check("a connected subscriber gets the post", await online.got("MESSAGE", chat_id=channel))
+        def log():
+            return compose("logs", "offline-push", "--since", "2m")
+        check("an offline one gets a push", await wait_until(lambda: tokens[offline][-6:] in log(), 20))
+        line = next(line for line in log().splitlines() if tokens[offline][-6:] in line)
+        check(f"which would have been: {line.split('PUSH (fake) ')[1]}", title in line)
+        check("the connected one gets no push", tokens[online][-6:] not in log())
+
+@feature
+async def photo_upload():
+    (alice,) = await new_people("alice")
+    photo = b"\x89PNG\r\n\x1a\n" + uuid.uuid4().bytes*1000
+    link = await alice.api("POST", "/media/upload-url", {"content_type": "image/png"})
+    async with httpx.AsyncClient(timeout=30) as http:
+        async def put(url:str, content_type:str="image/png"):
+            return (await http.put(url, content=photo, headers={"Content-Type": content_type})).status_code
+        check("the photo goes straight to storage", await put(link["upload_url"]) == 200)
+        downloaded = await http.get(link["cdn_url"])
+        check("and comes back unchanged", downloaded.content == photo and downloaded.headers["content-type"] == "image/png")
+        check("the link refuses another file type", await put(link["upload_url"], "text/html") == 403)
+        elsewhere = link["upload_url"].replace(link["object_key"], "1/someone-elses-photo")
+        check("and another path", await put(elsewhere) == 403)
+        unsigned = link["cdn_url"].split("?")[0]
+        check("without a signature nothing can be read", (await http.get(unsigned)).status_code == 403)
+
+@feature
+async def user_profiles():
+    alice, bob = await new_people("alice", "bob")
+    path = f"/users/{alice.id}/profile"
+    check("a new user is available, with no name or photo", (await bob.api("GET", path))["status"] == {"kind": "available"})
+
+    link = await alice.api("POST", "/media/upload-url", {"content_type": "image/png"})
+    photo = uuid.uuid4().bytes
+    async with httpx.AsyncClient() as http:
+        await http.put(link["upload_url"], content=photo, headers={"Content-Type": "image/png"})
+        await alice.api("PATCH", "/me/profile", {"display_name": "Alice L.", "photo_key": link["object_key"],
+                                                 "status": {"kind": "custom", "text": "At the library"}})
+        seen = await bob.api("GET", path)
+        check("Bob sees her name and custom status", seen["display_name"] == "Alice L."
+              and seen["status"] == {"kind": "custom", "text": "At the library"})
+        check("and can load her photo", (await http.get(seen["photo_url"])).content == photo)
+    await bob.api("PATCH", "/me/profile", {"photo_key": link["object_key"]}, expect=403)
+    await alice.api("PATCH", "/me/profile", {"status": {"kind": "busy", "text": "and a text"}}, expect=422)
+    check("Bob can't use her photo as his, and a preset can't carry a text", True)
+
+@feature
+async def group_admin():
+    alice, bob, carol, dave = await new_people("alice", "bob", "carol", "dave")
+    group = await new_chat(alice, bob, carol, title="Team")
+    async with alice, bob, carol:
+        await alice.say(group, unique("before Dave"))
+        await alice.api("POST", f"/chats/{group}/members", {"username": dave.name})
+        check("Bob is told live that Dave was added", await bob.got("GROUP_UPDATE", action="added", user_id=dave.id))
+        text = unique("welcome Dave")
+        await alice.say(group, text)
+        await bob.got("MESSAGE", content=text)
+        history = await dave.api("GET", f"/chats/{group}/messages")
+        check("Dave sees only what was said since he joined", [m["content"] for m in history] == [text])
+        await bob.api("PATCH", f"/chats/{group}", {"title": "Bob's"}, expect=403)
+        check("a member can't rename the group", True)
+        await alice.api("DELETE", f"/chats/{group}/members/{carol.id}")
+        check("Carol hears that she was removed", await carol.got("GROUP_UPDATE", action="removed", user_id=carol.id))
+        await carol.send(group, "am I still here?")
+        check("and can't write any more", await carol.got("ERROR", detail="Not a member of this chat"))
+
+    async def two_admins_leave():
+        group = await new_chat(alice, bob, carol, title="Race")
+        await alice.api("PUT", f"/chats/{group}/members/{bob.id}/role", {"role": "admin"})
+        await asyncio.gather(alice.api("DELETE", f"/chats/{group}/members/{alice.id}"),
+                             bob.api("DELETE", f"/chats/{group}/members/{bob.id}"))
+        return [m["role"] for m in await carol.api("GET", f"/chats/{group}/members")] == ["admin"]
+    outcomes = [await two_admins_leave() for _ in range(20)]
+    check(f"two admins leaving at once always leave one behind ({sum(outcomes)} of 20)", all(outcomes))
+
+@feature
+async def new_members_and_old_messages():
+    alice, bob, carol = await new_people("alice", "bob", "carol")
+    group = await new_chat(alice, bob, title="Surprise party")
+    async with alice, bob, carol:
+        secret = await alice.say(group, unique("carol mustn't know"))
+        await bob.got("MESSAGE", message_id=secret["msg_id"])
+        await alice.api("POST", f"/chats/{group}/members", {"username": carol.name})
+        await bob.do("REACTION", group, secret, emoji="🎉")
+        check("Alice sees Bob's reaction to an old message", await alice.got("MESSAGE_UPDATED", message_id=secret["msg_id"]))
+        welcome = await alice.say(group, unique("hi carol"))
+        check("Carol, who joined later, gets what is said now", await carol.got("MESSAGE", message_id=welcome["msg_id"]))
+        check("but the reaction doesn't show her the old message", not await carol.got("MESSAGE_UPDATED", 0))
+        carol.positions[group] = secret["sent_at"]
+        check("and neither does catching up", secret["msg_id"] not in [e.get("message_id") for e in await carol.sync()])
+
+@feature
+async def history_paging_and_catch_up():
+    bob, *friends = await new_people("bob", *["friend"]*10)
+    group = await new_chat(bob, *friends, title="Busy")
+    async with AsyncExitStack() as sockets:
+        for friend in friends:
+            await sockets.enter_async_context(friend)
+        async with bob:
+            first = await friends[0].say(group, unique("before the tunnel"))
+            await bob.got("MESSAGE", message_id=first["msg_id"])
+        async for n in steady(80):   # Bob is in a tunnel. Together his friends stay within their rate limits
+            if n == 450:
+                break
+            await friends[n % 10].send(group, f"{n} "+uuid.uuid4().hex[:6])
+        def acks():
+            return [e for friend in friends for e in friend.envelopes if e["type"] == "ACK"]
+        await wait_until(lambda: len(acks()) == 451, 30)
+        await friends[0].say(group, unique("the last one"))
+        await friends[1].got("MESSAGE", 30, content=list(friends[0].acked)[-1])
+        in_order = [e["msg_id"] for e in sorted(acks(), key=lambda e: (e["sent_at"], uuid.UUID(e["msg_id"]).time))]
+        async with bob:
+            caught_up = [e["message_id"] for e in await bob.sync() if e["type"] == "MESSAGE"]
+            check(f"after a break, Bob gets all {len(in_order)-1} missed messages, in order, once each", caught_up == in_order[1:])
+            check("a second SYNC finds nothing new", await bob.sync() == [])
+
+    seen, cursor = [], {}
+    while page := await bob.api("GET", f"/chats/{group}/messages", params={"limit": 100, **cursor}):
+        seen = [m["message_id"] for m in page] + seen
+        cursor = {"before": page[0]["sent_at"], "before_id": page[0]["message_id"]}
+    check("paging back finds every message once, in order", seen == in_order)
+
+@feature
+async def edit_and_delete():
+    alice, bob, carol = await new_people("alice", "bob", "carol")
+    group = await new_chat(alice, bob, carol, title="Plans")
+    phone2 = Person(alice.user, GATEWAYS[1])
+    phone2.device_id = "tablet"
+    async with alice, bob, phone2:
+        async with carol:
+            sent = await alice.say(group, unique("meet at five"))
+            await carol.got("MESSAGE", message_id=sent["msg_id"])
+        quick = await alice.say(group, unique("typo"))
+        check("a message can be edited the moment it is sent",
+              (await alice.do("EDIT", group, quick, content="fixed"))["type"] == "ACK")
+        await alice.do("EDIT", group, sent, content="meet at six")
+        check("Bob sees the edit", await bob.got("MESSAGE_UPDATED", message_id=sent["msg_id"], content="meet at six"))
+        check("Bob can't edit it", (await bob.do("EDIT", group, sent, content="x"))["type"] == "ERROR")
+        await alice.do("DELETE", group, sent)
+        for person, name in ((bob, "Bob's device"), (alice, "Alice's phone"), (phone2, "Alice's tablet")):
+            check(f"{name} is told about the deletion",
+                  await person.got("MESSAGE_UPDATED", message_id=sent["msg_id"], deleted=True, content=None))
+        async with carol:
+            missed = [e for e in await carol.sync() if e.get("message_id") == sent["msg_id"]]
+            check("Carol, who was away, never sees the edited text", missed and all(e["deleted"] for e in missed))
+        rows = sql(f"SELECT count(*) FROM outbox_events WHERE chat_id={group} AND content LIKE 'meet%'")
+        history = {m["message_id"]: m for m in await bob.api("GET", f"/chats/{group}/messages")}
+        check("no copy of the text is left in Postgres or the history",
+              rows == [["0"]] and history[sent["msg_id"]]["content"] is None)
+        check("and the quick edit was kept", history[quick["msg_id"]]["content"] == "fixed")
+
+@feature
+async def replies_and_reactions():
+    alice, bob, carol = await new_people("alice", "bob", "carol")
+    group = await new_chat(alice, bob, carol, title="Lunch")
+    other_chat = await new_chat(alice, bob)
+    async with alice, bob:
+        question = await alice.say(group, unique("pizza?"))
+        await bob.got("MESSAGE", message_id=question["msg_id"])
+        pointer = {"msg_id": question["msg_id"], "sent_at": question["sent_at"]}
+        async def reply(chat_id:int, text:str):
+            await bob.socket.send(json.dumps({"type": "MESSAGE", "chat_id": chat_id, "content": text,
+                                              "client_msg_id": text, "reply_to": pointer}))
+        await reply(group, "yes please")
+        answer = await alice.got("MESSAGE", content="yes please")
+        check("Alice sees which message Bob replied to", answer["reply_to"]["msg_id"] == question["msg_id"])
+        original = await alice.api("GET", f"/chats/{group}/messages/{pointer['msg_id']}", params={"sent_at": pointer["sent_at"]})
+        check("and can load the original", original["content"].startswith("pizza?"))
+        await reply(other_chat, "leaked")
+        check("a reply can't point into another chat", await bob.got("ERROR", client_msg_id="leaked"))
+
+        for emoji in ("👍", "🍕"):
+            await bob.do("REACTION", group, question, emoji=emoji)
+        await alice.do("REACTION", group, question, emoji="🍕")
+        both = {"🍕": sorted([alice.id, bob.id])}
+        def reactions(message):
+            return {emoji: sorted(users) for emoji, users in message["reactions"].items()}
+        check("a second reaction replaces the first, on every device", await wait_until(lambda: any(
+            reactions(e) == both for e in bob.envelopes if e["type"] == "MESSAGE_UPDATED"), 15))
+        async with carol:
+            carol.positions[group] = question["sent_at"]
+            state = [e for e in await carol.sync() if e.get("message_id") == question["msg_id"]][-1]
+            check("someone who was away gets the same", reactions(state) == both)
+        await asyncio.gather(*[bob.do("REACTION", group, question, emoji=e) for e in ("😀", "😮", "😢", "😡")])
+        await bob.do("REACTION", group, question, emoji=None)
+        await alice.got("MESSAGE_UPDATED", reactions={"🍕": [alice.id]})
+        history = {m["message_id"]: m for m in await alice.api("GET", f"/chats/{group}/messages")}
+        check("four at once and a removal leave only Alice's", history[question["msg_id"]]["reactions"] == {"🍕": [alice.id]})
+
+@feature
+async def group_receipts():
+    alice, bob, carol, dave = await new_people("alice", "bob", "carol", "dave")
+    group = await new_chat(alice, bob, carol, dave, title="Trip")
+    async def receipt(person, message, status):
+        await person.socket.send(json.dumps({"type": "RECEIPT", "chat_id": group, "msg_id": message["msg_id"],
+                                             "sent_at": message["sent_at"], "status": status}))
+    async def info(message):
+        return await alice.api("GET", f"/chats/{group}/messages/{message['msg_id']}/receipts",
+                               params={"sent_at": message["sent_at"]})
+    async with alice, bob, carol:
+        first = await alice.say(group, unique("one"))
+        second = await carol.say(group, unique("two"))
+        third = await alice.say(group, unique("three"))
+        await bob.got("MESSAGE", message_id=third["msg_id"])
+        await carol.got("MESSAGE", message_id=third["msg_id"])
+        await receipt(bob, third, "READ")
+        await receipt(carol, first, "DELIVERED")
+        check("one receipt tells every author it covers", all(await asyncio.gather(
+            *[p.got("RECEIPT", user_id=bob.id, status="READ") for p in (alice, carol)])))
+        await alice.got("RECEIPT", user_id=carol.id)
+        check("Alice sees who read, received, and still lacks her message",
+              await info(first) == {"read": [bob.id], "delivered": [carol.id], "waiting": [dave.id]})
+        check("a later message has its own answer",
+              await info(third) == {"read": [bob.id], "delivered": [], "waiting": [carol.id, dave.id]})
+        await asyncio.gather(*[receipt(carol, m, s) for m in (third, first, second) for s in ("READ", "DELIVERED")])
+        await alice.got("RECEIPT", user_id=carol.id, status="READ")
+        await asyncio.sleep(1)
+        check("receipts in a random order never move a mark back", (await info(third))["read"] == [bob.id, carol.id])
+    async with bob:
+        bob.positions[group] = third["sent_at"]
+        await bob.sync()
+        marks = await bob.got("RECEIPTS", chat_id=group)
+        check("after a break, SYNC brings the marks", {m["user_id"] for m in marks["receipts"]} == {bob.id, carol.id})
+
+@feature
+async def blocking():
+    alice, bob, carol = await new_people("alice", "bob", "carol")
+    direct = await new_chat(alice, bob)
+    group = await new_chat(bob, alice, carol, title="Book club")
+    async with alice, bob, carol:
+        before = await bob.say(group, unique("before the block"))
+        await alice.got("MESSAGE", message_id=before["msg_id"])
+        await alice.api("PUT", f"/users/{bob.id}/block")
+        for person, name in ((bob, "Bob can't write to Alice"), (alice, "nor Alice to Bob")):
+            await person.send(direct, name)
+            check(name, await person.got("ERROR", client_msg_id=name))
+        after = await bob.say(group, unique("after the block"))
+        check("in the group, Carol still gets Bob's message", await carol.got("MESSAGE", message_id=after["msg_id"]))
+        reply = await carol.say(group, unique("hi both"))
+        await alice.got("MESSAGE", message_id=reply["msg_id"])  # later in the same chat, so Bob's would have come first
+        check("Alice doesn't", not await alice.got("MESSAGE", 0, message_id=after["msg_id"]))
+        history = {m["message_id"]: m for m in await alice.api("GET", f"/chats/{group}/messages")}
+        check("her history shows what he said before, and hides what he said after",
+              history[before["msg_id"]]["content"] and history[after["msg_id"]]["hidden"]
+              and history[after["msg_id"]]["content"] is None)
+        await bob.api("POST", "/chats", {"member_usernames": [alice.name], "is_group": True, "title": "x"}, expect=403)
+        check("he can't pull her into a new group", True)
+        check("and she looks offline to him", not (await bob.api("GET", f"/users/{alice.id}/presence"))["online"])
+        await alice.api("DELETE", f"/users/{bob.id}/block")
+        check("after unblocking, he can write again", await bob.say(direct, unique("sorry")))
+
+@feature
+async def rate_limit():
+    alice, bob = await new_people("alice", "bob")
+    chat = await new_chat(alice, bob)
+    tablet = Person(alice.user, GATEWAYS[1])
+    tablet.device_id = "tablet"
+    async with alice, tablet, bob:
+        flood = [f"{n} "+uuid.uuid4().hex[:6] for n in range(100)]
+        async with asyncio.TaskGroup() as at_once:   # half through each gateway, all at the same time
+            for n, text in enumerate(flood):
+                at_once.create_task((alice, tablet)[n % 2].send(chat, text))
+        def answers(kind):
+            return [e for person in (alice, tablet) for e in person.envelopes if e["type"] == kind]
+        await wait_until(lambda: len(answers("ACK")) + len(answers("ERROR")) == 100, 15)
+        accepted, refused = len(answers("ACK")), answers("ERROR")
+        check(f"of 100 at once through two gateways, {accepted} are accepted (the burst is 30)", 30 <= accepted <= 40)
+        check("each refusal names its message and how long to wait",
+              all(e["client_msg_id"] in flood and e["retry_after_ms"] > 0 for e in refused))
+        check("Bob's own limit isn't touched", await bob.say(chat, unique("calm down")))
+        await asyncio.sleep(max(e["retry_after_ms"] for e in refused)/1000 + 0.2)
+        check("after waiting, a refused message goes through", await alice.say(chat, refused[0]["client_msg_id"]))
+
+@feature
+async def logins():
+    (alice,) = await new_people("alice")
+    async def login_again(gateway):
+        async with httpx.AsyncClient(base_url=FRONT_DOOR, timeout=30) as http:
+            response = await http.post("/auth/login", json={"username": alice.name, "password": "check-password"})
+        return Person(response.json(), gateway)
+    async def refresh(tokens):
+        async with httpx.AsyncClient(base_url=FRONT_DOOR, timeout=30) as http:
+            return await http.post("/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
+    lost, mine, third = [await login_again(g) for g in (*GATEWAYS, GATEWAYS[0])]
+    lost.device_id, mine.device_id = "lost-phone", "laptop"
+    async with lost, mine:
+        (lost_id,) = [s["id"] for s in await lost.api("GET", "/auth/sessions") if s["current"]]
+        await mine.api("DELETE", f"/auth/sessions/{lost_id}")
+        await asyncio.wait_for(lost.socket.wait_closed(), 5)
+        check("ending the lost phone's login closes its socket", lost.socket.close_code == 4001)
+        await lost.api("GET", "/chats", expect=401)
+        check("its access token stops working at once, long before it expires", (await refresh(lost.user)).status_code == 401)
+        chat = await new_chat(mine, *await new_people("bob"))
+        check("the laptop isn't affected", await mine.say(chat, unique("still here")))
+
+    answers = await asyncio.gather(*[refresh(third.user) for _ in range(10)])
+    winners = [a.json() for a in answers if a.status_code == 200]
+    check(f"of ten uses of one refresh token at once, {len(winners)} succeeds", len(winners) == 1)
+    third.user = winners[0]
+    await third.api("GET", "/chats", expect=401)
+    check("and since a second use means theft, that login has ended", (await refresh(winners[0])).status_code == 401)
+
+@feature
+async def token_out_of_the_url():
+    alice, bob = await new_people("alice", "bob")
+    chat = await new_chat(alice, bob)
+    alice.base_url = bob.base_url = FRONT_DOOR   # through nginx, whose log is the one to look at
+    async with alice, bob:
+        text = unique("hello")
+        await alice.say(chat, text)
+        check("a socket that logs in with its first message works", await bob.got("MESSAGE", content=text))
+    async def first_message(raw):
+        async with connect(FRONT_DOOR.replace("http", "ws")+"/ws") as socket:
+            start = time.perf_counter()
+            if raw:
+                await socket.send(raw)
+            await asyncio.wait_for(socket.wait_closed(), 15)
+            return socket.close_code, time.perf_counter()-start
+    (bad, _), (pushy, _), (silent, waited) = await asyncio.gather(
+        first_message('{"type": "AUTH", "token": "x", "device_id": "d"}'), first_message('{"type": "PING"}'), first_message(None))
+    check("a bad token, or anything else first, closes the connection", bad == pushy == 4001)
+    check(f"a silent stranger is disconnected after {waited:.0f} seconds", silent == 4001 and 9 < waited < 12)
+    logs = compose("logs", "nginx", "gateway-a", "gateway-b", "--since", "2m")
+    check("the logs show the connection but no token", "GET /ws" in logs
+          and not any(p.user[kind] in logs for p in (alice, bob) for kind in ("access_token", "refresh_token")))
+
+# ---------------------------------------------------------------------------------------------------
+
+async def main(wanted:list):
+    for function in CHECKS:
+        if not wanted or any(word in function.__name__ for word in wanted):
+            print("\n"+function.__name__.replace("_", " ").capitalize())
+            await function()
+    print(f"\n{sum(results)} of {len(results)} passed")
+
+if __name__ == "__main__":
+    asyncio.run(main(sys.argv[1:]))
+    sys.exit(0 if results and all(results) else 1)

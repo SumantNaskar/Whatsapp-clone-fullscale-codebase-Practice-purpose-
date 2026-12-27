@@ -1,3 +1,4 @@
+import json
 import os
 from abc import ABC, abstractmethod
 
@@ -6,26 +7,26 @@ APNS_KEY_ID = os.getenv("APNS_KEY_ID")
 APNS_TEAM_ID = os.getenv("APNS_TEAM_ID")
 APNS_TOPIC = os.getenv("APNS_TOPIC")
 
-FCM_CREDIENTIAL_PATH = os.getenv("FCM_CREDENTIAL_PATH")
+FCM_CREDENTIAL_PATH = os.getenv("FCM_CREDENTIAL_PATH")
 
 class PushProvider(ABC):
     @abstractmethod
-    def send(self, device_token:str, tiltle:str, body:str, data:dict):
+    def send(self, device_token:str, title:str, body:str, data:dict):
         pass
 
 class FCMProvider(PushProvider):
-    def __init(self):
+    def __init__(self):
         import firebase_admin
         from firebase_admin import credentials, messaging
         self._messaging = messaging
         cred = credentials.Certificate(FCM_CREDENTIAL_PATH)
-        if not firebase_admin.apps:
-            firebase_admin._initialize_app(cred)
+        if not firebase_admin._apps:
+            firebase_admin.initialize_app(cred)
 
     def send(self, device_token:str, title:str, body:str, data:dict):
         message = self._messaging.Message(
             notification = self._messaging.Notification(title=title, body=body),
-            data={k: str(v) for v in data.items()},
+            data={k: str(v) for k, v in data.items()},
             token=device_token
         )
         self._messaging.send(message)
@@ -45,11 +46,19 @@ class APNsProvider(PushProvider):
     async def send(self, device_token:str, title:str, body:str, data:dict):
         request = self._NotificationRequest(
             device_token=device_token,
-            message={"aps":{"title":title, "body":body}, "data":data}
+            message={"aps":{"alert":{"title":title, "body":body}}, "data":data}
         )
 
-        return await self.client.send_notification(request)
+        response = await self.client.send_notification(request)
+        if not response.is_successful:
+            raise RuntimeError("APNs rejected the notification: "+str(response.description))
     
+class FakeProvider(PushProvider):
+    """Logs what would have been sent. For running the system without Apple or Google accounts."""
+    def send(self, device_token:str, title:str, body:str, data:dict):
+        # A push token lets anyone who has it notify that phone, so even a fake one isn't logged whole
+        print("PUSH (fake) "+json.dumps({"to": "..."+device_token[-6:], "title": title, "body": body, "data": data}))
+
 class Providers:
     _registry = {"ios": APNsProvider,
                  "android": FCMProvider}
@@ -75,7 +84,8 @@ class Providers:
         return cls._instance[platform_key]
     
 def get_provider(platform:str):
-    Providers.get_platform(platform)
-    
-    
+    return Providers.get_platform(platform)
 
+def use_fake_providers():
+    for platform in ("ios", "android"):
+        Providers.register_new_provider(platform, FakeProvider)

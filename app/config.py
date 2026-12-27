@@ -1,18 +1,30 @@
 import os
 
+# Must be different for every API process: Redis routes messages to a gateway by this name
 GATEWAY_ID = os.getenv("GATEWAY_ID", "gateway-local")
 
-DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://postgres:password@localhost/whatsapp_clone")
+# 127.0.0.1, not localhost: Windows tries IPv6 first for localhost, which adds 2 seconds per connection
+DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://postgres:password@127.0.0.1/whatsapp_clone")
 
-REDIS_HOST = os.getenv("REDIS_HOST", "localhost")
+REDIS_HOST = os.getenv("REDIS_HOST", "127.0.0.1")
 REDIS_PORT = int(os.getenv("REDIS_PORT", 6379))
 
-CASSANDRA_HOSTS = os.getenv("CASSANDRA_HOSTS", "localhost").split(",")
+CASSANDRA_HOSTS = os.getenv("CASSANDRA_HOSTS", "127.0.0.1").split(",")
 
-KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:29092")
+KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "127.0.0.1:29092")
+# Shared by the producer and both consumers, so the topic name can't drift apart
+MESSAGE_EVENTS_TOPIC = "message-events"
+CHANNEL_BATCHES_TOPIC = "channel-batches"
 
-MINIO_ENDPOINT = os.getenv("MINIOENDOINT", "minio:9000")
-MINIO_PUBLIC_ENDOINT = os.getenv("MINIO_PUBLIC_ENDPOINT", "localhost:9000")
+# How many messages a second one user may send for long, and how many in one go
+SEND_RATE = float(os.getenv("SEND_RATE", 10))
+SEND_BURST = int(os.getenv("SEND_BURST", 30))
+
+# "fake" logs notifications instead of sending them
+PUSH_PROVIDER = os.getenv("PUSH_PROVIDER", "real")
+
+MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "localhost:9000")
+MINIO_PUBLIC_ENDPOINT = os.getenv("MINIO_PUBLIC_ENDPOINT", "localhost:9000")
 MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
 MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "minioadmin")
 MINIO_BUCKET = os.getenv("MINIO_BUCKET", "media")

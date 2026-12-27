@@ -1,66 +1,49 @@
-import json
-import uuid
-from datetime import datetime
-from confluent_kafka import Consumer
-from app.config import KAFKA_BOOTSTRAP_SERVERS
-from app.database import SessionLocal
-from app.models import ChatMember
-from app.cassandra_db import get_message
-from app.connection_manager import manager
+"""Delivers live events to the members of a chat."""
+from sqlalchemy.orm import Session
 
-import asyncio
+from app.database import SessionLocal
+from app.models import Channel, ChatMember
+from app.blocking import blocks_by_viewer, for_viewer, passes
+from app.channel_fanout import split_post
+from app.connection_manager import manager
+from app.events import envelope, load_subject, sent_since
+from app.kafka_consumer import run_consumer
 
 def run():
-    consumer = Consumer({
-        "bootstrap.servers": KAFKA_BOOTSTRAP_SERVERS,
-        "group.id": "fan-out-consumer-group",
-        "auto.offset.reset": "earliest"
-    })
-    consumer.subscribe(["message-events"])
-
     print("Fan out consumer listening for message")
+    run_consumer("fan-out-consumer-group", handle_event)
 
-    while True:
-        msg = consumer.poll(1.0)
-        if msg is None:
-            continue
-        if msg.error():
-            print("error", msg.error())
-            continue
-
-        event = json.loads(msg.value())
-        asyncio.run(handle_event(event))
+def get_members(db:Session, chat_id:int):
+    """When each member joined."""
+    return dict(db.query(ChatMember.user_id, ChatMember.created_at).filter(ChatMember.chat_id == chat_id).tuples())
 
 async def handle_event(event:dict):
     chat_id = event["chat_id"]
     sender_id = event["sender_id"]
-    message_id = uuid.UUID(event["message_id"])
-    sent_at = datetime.isoformat(event["sent_at"])
 
-    db = SessionLocal()
+    with SessionLocal() as db:
+        joined = get_members(db, chat_id)
+        recipients = set(joined)
+        # A channel's only member is its owner, so ordinary chats never pay for this lookup.
+        # Delivering here would hold up every chat behind a big channel; splitting takes milliseconds.
+        if recipients == {sender_id} and db.get(Channel, chat_id):
+            split_post(db, event)
+        # Read now, not when the message was accepted: somebody may have been blocked in between
+        blocks = blocks_by_viewer(db, recipients)
 
-    try:
-        other_members = db.query(ChatMember).filter(ChatMember.chat_id == chat_id,
-                                                    ChatMember.user_id != sender_id).all()
-        
-        message_row = get_message(chat_id, message_id, sent_at)
-        if message_row is None:
-            return
-        
-        for member in other_members:
-            await manager.send_to_user(member.user_id,
-                                             {
-                                                 "type": "Message",
-                                                 "chat_id": chat_id,
-                                                 "message_id": str(message_id),
-                                                 "sender_id": sender_id,
-                                                 "content": message_row.content,
-                                                 "sent_at": sent_at
-                                             })
-    finally:
-        db.close()
+    if event["kind"] == "MESSAGE":
+        recipients.discard(sender_id)  # Their own device already shows it
+    elif event["kind"] == "GROUP" and "user_id" in event["payload"]:
+        # Someone who was just removed is no longer a member, but needs to know
+        recipients.add(event["payload"]["user_id"])
+
+    message = load_subject(event)
+    if message is None and event["kind"] != "GROUP":
+        return
+    for user_id in recipients:
+        blocked = blocks.get(user_id, {})
+        if passes(event, blocked) and sent_since(event, joined.get(user_id)):
+            await manager.send_to_user(user_id, envelope(event, for_viewer(message, blocked)))
 
 if __name__ == "__main__":
     run()
-
-            
