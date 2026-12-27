@@ -5,6 +5,7 @@ from app import metrics, tracing
 from app.config import GATEWAY_ID
 from app.database import init_db
 from app.logs import log, setup
+from app.overview import router as overview_router
 from app.groups import router as groups_router
 from app.logins import router as logins_router
 from app.profiles import router as profiles_router
@@ -37,6 +38,7 @@ app.include_router(logins_router)
 app.include_router(rest_router)
 app.include_router(profiles_router)
 app.include_router(groups_router)
+app.include_router(overview_router)
 app.include_router(ws_router)
 
 @app.get("/health")

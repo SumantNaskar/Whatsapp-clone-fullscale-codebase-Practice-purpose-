@@ -1,18 +1,23 @@
-import { StrictMode, useSyncExternalStore } from "react";
+import { StrictMode, useEffect, useMemo, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
-import { logOut } from "./api";
+import { Home } from "./Home";
 import { Login } from "./Login";
 import { getSession, onSessionChange } from "./session";
+import { Store, StoreContext } from "./store";
 import "./style.css";
 
 function App() {
   const session = useSyncExternalStore(onSessionChange, getSession);
-  if (!session) return <Login />;
+  // A new token isn't a new user, so only these two decide whether to begin again
+  const store = useMemo(() => session && new Store({ id: session.user_id, name: session.username }), [session?.user_id, session?.username]);
+  useEffect(() => {
+    store?.start().catch(() => {});
+  }, [store]);
+  if (!store) return <Login />;
   return (
-    <main className="page">
-      <p>Logged in as {session.username}</p>
-      <button onClick={() => logOut()}>Log out</button>
-    </main>
+    <StoreContext.Provider value={store}>
+      <Home key={store.me.id} />
+    </StoreContext.Provider>
   );
 }
 

@@ -661,6 +661,27 @@ async def web_client():
         check("a missing file is a 404, not the page", (await http.get("/assets/missing.js")).status_code == 404)
         check("the API is where it was", (await http.get("/chats")).status_code in (401, 403) and (await http.get("/docs")).status_code == 200)
 
+@feature
+async def overview():
+    alice, bob, carol = await new_people("alice", "bob", "carol")
+    chats = [await new_chat(alice, bob), await new_chat(alice, bob, carol, title="Trio")]
+    channel = (await alice.api("POST", "/channels", {"title": unique("Ünï%")}))
+    async with alice, bob:
+        for chat in chats:
+            for n in range(3):
+                last = await alice.say(chat, unique(str(n)))
+                await bob.got("MESSAGE", message_id=last["msg_id"])
+        listed = {c["id"]: c for c in await bob.api("GET", "/me/chats")}
+        check("the chat list shows what is unread", [listed[c]["unread"] for c in chats] == [3, 3])
+        check("the latest message, and who a direct chat is with", listed[chats[1]]["last_message"]["message_id"] == last["msg_id"]
+              and listed[chats[0]]["other"]["username"] == alice.name)
+        await bob.socket.send(json.dumps({"type": "RECEIPT", "chat_id": chats[1], "msg_id": last["msg_id"], "sent_at": last["sent_at"], "status": "READ"}))
+        await alice.got("RECEIPT", chat_id=chats[1])
+        listed = {c["id"]: c for c in await bob.api("GET", "/me/chats")}
+        check("reading one chat leaves the other alone", [listed[c]["unread"] for c in chats] == [3, 0])
+        found = await bob.api("GET", "/channels/browse?search="+channel["title"][:4].lower().replace("%", "%25"))
+        check("a channel can be found by part of its name", channel["id"] in [c["id"] for c in found])
+
 # ---------------------------------------------------------------------------------------------------
 
 async def main(wanted:list):

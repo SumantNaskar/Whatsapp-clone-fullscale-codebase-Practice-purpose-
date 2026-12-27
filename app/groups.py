@@ -14,6 +14,7 @@ from typing import Literal
 from app.auth import get_current_user
 from app.blocking import who_blocked
 from app.database import get_db
+from app.events import utc
 from app.models import Channel, Chat, ChatMember, User
 from app.outbox import add_event
 from app.schemas import BaseModel
@@ -57,7 +58,7 @@ def list_members(chat_id:int, current_user:User=Depends(get_current_user), db:Se
     if not find_member(db, chat_id, current_user.id):
         raise HTTPException(status_code=403, detail="Not a member of this chat")
     rows = db.query(ChatMember, User.username).join(User).filter(ChatMember.chat_id == chat_id).order_by(ChatMember.id)
-    return [{"user_id": m.user_id, "username": username, "role": m.role} for m, username in rows]
+    return [{"user_id": m.user_id, "username": username, "role": m.role, "joined_at": utc(m.created_at)} for m, username in rows]
 
 @router.post("/chats/{chat_id}/members", status_code=201)
 def add_member(chat_id:int, payload:MemberAdd, current_user:User=Depends(get_current_user), db:Session=Depends(get_db)):
