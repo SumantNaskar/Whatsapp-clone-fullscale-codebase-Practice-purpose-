@@ -84,3 +84,67 @@ many offline readers would need Google's batch call, or more push workers.
 unifying abstraction* (2013). Gamma et al., *Design Patterns* (1994), on Strategy.
 
 ---
+
+## 2. Photo upload: lending a key without giving it away
+
+**Problem.** A photo is thousands of times bigger than a message. If it passes through the API, every
+upload occupies a gateway that should be serving sockets. But if phones talk to storage directly, storage
+has to decide who may write what, and it knows nothing about our users. Giving phones the storage password
+would let anyone read and delete everything.
+
+**Definitions.** A *capability* is a token that is itself the permission: whoever holds it may do one
+specific thing. It differs from an *identity*, which says who you are and leaves the decision to an access
+list. A *signed URL* is a capability written as a link.
+
+**Design.** `app/media.py` signs a link, and the phone uses it:
+
+```mermaid
+sequenceDiagram
+    participant P as Phone
+    participant A as API
+    participant S as Storage (MinIO)
+    P->>A: I want to upload a PNG (login token)
+    A->>A: choose the path, sign the request
+    A-->>P: link, valid for one hour
+    P->>S: PUT photo (link)
+    S->>S: recompute the signature, compare
+    S-->>P: 200
+```
+
+The API and storage share a secret key. The signature is an HMAC of the method, path, expiry and content
+type under that key. The API never contacts storage to sign: signing is arithmetic. `app/hmac_presigned_url.py`
+builds the same mechanism by hand.
+
+The server chooses the path, `{user_id}/{random}`. If the client chose it, Mallory could ask for a link to
+Alice's photo and overwrite it.
+
+**Why it holds.** Suppose Mallory changes any signed field, such as the path. Storage recomputes the HMAC
+over the changed request and gets a different value, and without the key Mallory can't compute a matching
+one. This rests on two assumptions: the key stays secret, and HMAC-SHA256 can't be forged. It does *not*
+need the link to be secret from the network operator in principle, but a leaked link works for whoever finds
+it until it expires. That is the nature of a capability.
+
+**Cost.** Permission is decided when the link is made, not when it is used. A link can't be taken back for
+the rest of its hour, even if the user is banned a minute later. Chapter 11 meets the same problem with
+login tokens. A link of this kind also can't limit the *size* of an upload.
+
+Only images are accepted. Storage serves a file with the type it was uploaded as, so accepting `text/html`
+would let anyone publish web pages from our address.
+
+**Storage is optional.** If it's down, uploads answer 503 and everything else works. That needed short
+timeouts: a request waiting on dead storage holds a database connection, and there are only fifteen.
+
+**Evidence.** `python -m scripts.check_features photo` tries a changed type, a changed path and no signature
+against the real storage server. All three get 403.
+
+**Exercises.**
+1. The API returns a download link that lasts an hour. What should the app do with a photo in a message from
+   last year?
+2. S3 also offers signed *POST* forms, which can limit the size. Which attack does that stop?
+3. A user requests a link and never uploads. Another uploads and never sends the photo. How would you find
+   and remove the second kind?
+
+**Further reading.** Jerome Saltzer and Michael Schroeder, *The Protection of Information in Computer Systems*
+(1975), for capabilities and the principle of least privilege. Krawczyk et al., *RFC 2104: HMAC* (1997).
+
+---

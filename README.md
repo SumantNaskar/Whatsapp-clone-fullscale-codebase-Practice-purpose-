@@ -55,6 +55,7 @@ docker compose up -d --build --wait
 | `channel-fanout` | Delivers channel posts in batches | |
 | `offline-push` | Notifies people who aren't connected. Here it only logs what it would send | |
 | `postgres`, `redis`, `cassandra`, `kafka` | The stores | 5432, 6379, 9042, 29092 |
+| `minio` | Photo storage | 9000 |
 
 Watch two users talk, then follow one message across both gateways and into every store:
 
@@ -69,15 +70,15 @@ shows the workers, and `docker compose down` stops everything and deletes its da
 
 **After editing code in `app/`**, run `docker compose up -d --build` again: containers run a copy.
 
-**Uploads need MinIO**, which is off by default because its public image could no longer be
-downloaded in December 2026. Everything else works without it.
+**Photo uploads** use Chainguard's build of MinIO, because MinIO no longer publishes images itself. If it
+ever disappears too, everything except uploads still works.
 
 ### Or run the processes yourself
 
 This is handier while you change code. Start only the stores:
 
 ```powershell
-docker compose up -d --wait postgres redis cassandra kafka
+docker compose up -d --wait postgres redis cassandra kafka minio
 $env:SECRET_KEY = python -c "import secrets; print(secrets.token_hex(32))"
 $env:SECRET_KEY                      # copy this: every API process needs the same key
 ```

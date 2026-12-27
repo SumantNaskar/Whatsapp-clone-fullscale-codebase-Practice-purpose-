@@ -2,7 +2,7 @@
 # open to this computer alone.
 #
 #   docker compose up -d --build                                  everything
-#   docker compose up -d postgres redis cassandra kafka           only the stores
+#   docker compose up -d postgres redis cassandra kafka minio     only the stores
 #
 # SECRET_KEY comes from the .env file. See README.md.
 
@@ -148,9 +148,8 @@ services:
     ports: ["127.0.0.1:29092:29092"]
 
   minio:
-    # Only needed for photo and file uploads. Docker Hub and quay.io both refused this image when it
-    # was last tried (December 2026), so it's optional: docker compose --profile media up -d
-    profiles: ["media"]
-    image: minio/minio:latest
+    # MinIO no longer publishes images itself, so this is Chainguard's build of it. Nothing waits for
+    # it to start: without it only uploads fail
+    image: cgr.dev/chainguard/minio:latest
     command: server /data
     ports: ["127.0.0.1:9000:9000"]

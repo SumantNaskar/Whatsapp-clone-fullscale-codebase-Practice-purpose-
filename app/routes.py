@@ -1,3 +1,4 @@
+from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -191,11 +192,15 @@ def register_push_token(payload:PushTokenRegister, current_user:User=Depends(get
     return {"status": "registered"}
 
 class UploadUrlRequest(BaseModel):
-    content_type: str
+    # Storage serves a file as the type it was uploaded with, so "text/html" would host web pages
+    content_type: Literal["image/jpeg", "image/png", "image/webp", "image/gif"]
 
 @router.post("/media/upload-url")
 def get_upload_url(payload:UploadUrlRequest, current_user:User=Depends(get_current_user)):
-    ensure_bucket_exists()
+    try:
+        ensure_bucket_exists()
+    except (BotoCoreError, ClientError):
+        raise HTTPException(status_code=503, detail="Photo storage is unavailable")
     object_key = str(current_user.id) + "/" + str(uuid.uuid4())
     return {
         "object_key": object_key,

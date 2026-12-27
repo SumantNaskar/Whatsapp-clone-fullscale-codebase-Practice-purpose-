@@ -100,6 +100,23 @@ async def push_notifications():
         check(f"which would have been: {line.split('PUSH (fake) ')[1]}", title in line)
         check("the connected one gets no push", tokens[online][-6:] not in log())
 
+@feature
+async def photo_upload():
+    (alice,) = await new_people("alice")
+    photo = b"\x89PNG\r\n\x1a\n" + uuid.uuid4().bytes*1000
+    link = await alice.api("POST", "/media/upload-url", {"content_type": "image/png"})
+    async with httpx.AsyncClient(timeout=30) as http:
+        async def put(url:str, content_type:str="image/png"):
+            return (await http.put(url, content=photo, headers={"Content-Type": content_type})).status_code
+        check("the photo goes straight to storage", await put(link["upload_url"]) == 200)
+        downloaded = await http.get(link["cdn_url"])
+        check("and comes back unchanged", downloaded.content == photo and downloaded.headers["content-type"] == "image/png")
+        check("the link refuses another file type", await put(link["upload_url"], "text/html") == 403)
+        elsewhere = link["upload_url"].replace(link["object_key"], "1/someone-elses-photo")
+        check("and another path", await put(elsewhere) == 403)
+        unsigned = link["cdn_url"].split("?")[0]
+        check("without a signature nothing can be read", (await http.get(unsigned)).status_code == 403)
+
 # ---------------------------------------------------------------------------------------------------
 
 async def main(wanted:list):

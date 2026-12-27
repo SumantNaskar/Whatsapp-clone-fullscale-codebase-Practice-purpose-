@@ -6,7 +6,7 @@ has a chapter in [docs/core-features.md](docs/core-features.md). Every ticked fe
 
 ## Finish what was half-built
 - [x] **1. Push notifications**, also for channel posts. *Independent consumer groups*
-- [ ] **2. Photo upload in Docker.** *Delegated access with signed URLs*
+- [x] **2. Photo upload in Docker.** *Delegated access with signed URLs*
 
 ## Everyday gaps
 - [ ] **3. User profiles:** display name, photo, and a preset or custom status. *Making illegal states unrepresentable*

@@ -6,6 +6,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 import pytest
+from botocore.exceptions import EndpointConnectionError
 from jose import jwt
 from app import auth, models, routes
 from tests.conftest import headers
@@ -69,6 +70,13 @@ def test_push_token_is_not_duplicated(client, sessions):
         assert client.post("/device/push-token", json=body, headers=headers(1)).status_code == 200
     with sessions() as db:
         assert [t.push_token for t in db.query(models.PushToken)] == ["two"]
+
+def test_uploads_are_images_and_fail_cleanly_without_storage(client):
+    def upload(content_type):
+        return client.post("/media/upload-url", json={"content_type": content_type}, headers=headers(1))
+    assert upload("text/html").status_code == 422
+    with patch.object(routes, "ensure_bucket_exists", side_effect=EndpointConnectionError(endpoint_url="x")):
+        assert upload("image/png").status_code == 503
 
 def test_upload_links(client):
     with patch.object(routes, "ensure_bucket_exists"):

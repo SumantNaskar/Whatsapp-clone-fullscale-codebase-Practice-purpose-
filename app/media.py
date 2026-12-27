@@ -6,7 +6,9 @@ from app.config import (
     MINIO_ACCESS_KEY, MINIO_SECRET_KEY, MINIO_BUCKET
 )
 
-_common_config = Config(signature_version = "s3v4", s3 = {"addressing_style": "path"})
+# Short timeouts: a request that waits for storage holds a database connection meanwhile
+_common_config = Config(signature_version = "s3v4", s3 = {"addressing_style": "path"},
+                        connect_timeout = 2, read_timeout = 5, retries = {"total_max_attempts": 1})
 
 _internal_client = boto3.client(
     "s3",
@@ -30,8 +32,10 @@ def ensure_bucket_exists():
     try:
         _internal_client.head_bucket(Bucket=MINIO_BUCKET)
     except ClientError:
-        _internal_client.create_bucket(Bucket=MINIO_BUCKET)
-
+        try:
+            _internal_client.create_bucket(Bucket=MINIO_BUCKET)
+        except _internal_client.exceptions.BucketAlreadyOwnedByYou:
+            pass  # Another gateway created it between the check and now
 
 def generate_upload_url(object_key:str, content_type:str, expire_in=3600):
     return _public_client.generate_presigned_url(

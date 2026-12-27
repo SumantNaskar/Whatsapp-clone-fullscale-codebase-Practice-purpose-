@@ -51,3 +51,8 @@
 [x] database.py: when 150 users reconnected at once, requests holding every database connection waited for threads, and every thread waited for a connection, for 30 seconds. Deadlock and limiting concurrency.
 10. Found with 50,000 connections
 [x] connection_manager.py: when all Redis connections were busy, calls failed instead of waiting. Dropped sockets needed Redis for their cleanup, so each failure caused more. Backpressure and cascading failure.
+11. Found while building the core features
+[x] docker-compose.yml: the default stack had no photo storage. It now uses Chainguard's build of MinIO. Depending on an image somebody else can withdraw.
+[x] media.py: with storage down, each upload request waited through long timeouts while holding one of 15 database connections. Short timeouts, and failing in isolation.
+[x] routes.py: any content type could be uploaded and was served back as that type, including web pages. Allowlists.
+[x] media.py: two first uploads at the same moment could both try to create the bucket, and one got a 500. Check-then-act races.
