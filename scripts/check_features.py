@@ -547,6 +547,23 @@ async def monitor_sees_a_dead_relay():
     check("and both go back to 0", total(await eventually("whatsapp_outbox_oldest_seconds or whatsapp_consumer_lag",
                                                        lambda r: len(r) == 5 and total(r) == 0, 60)) == 0)
 
+@feature
+async def dashboard():
+    async with httpx.AsyncClient(base_url="http://127.0.0.1:3000", timeout=10) as http:
+        found = await http.get("/api/dashboards/uid/whatsapp")
+        check("Grafana has the dashboard without a login or a click", found.status_code == 200)
+        check("and visitors can't change it", (await http.post("/api/dashboards/db", json={
+            "dashboard": found.json()["dashboard"], "overwrite": True})).status_code in (401, 403))
+        empty = []
+        for panel in found.json()["dashboard"]["panels"]:
+            for target in panel["targets"]:
+                answer = await http.post("/api/ds/query", json={"from": "now-15m", "to": "now", "queries": [
+                    {**target, "instant": True, "range": False}]})
+                frames = answer.json()["results"][target["refId"]].get("frames", []) if answer.status_code == 200 else []
+                if not any(frame["data"]["values"] for frame in frames):
+                    empty.append(panel["title"])
+        check(f"every panel's query returns numbers {empty or ''}", not empty)
+
 # ---------------------------------------------------------------------------------------------------
 
 async def main(wanted:list):
