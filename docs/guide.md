@@ -380,6 +380,10 @@ docker compose exec postgres psql -U postgres -d whatsapp_clone -c "select id, c
 ```
 Run `docker compose start relay` and then the query again.
 
+**Then kill it properly.** `python -m scripts.crash_test` crashes the relay at each step in turn.
+Before you run it, predict for each crash point: how many Kafka events will 20 messages cause?
+`scripts/crashing_relay.py` shows how to make a process die at an exact line.
+
 ### Lab 4: take Kafka away
 Run `docker compose stop kafka`, then the demo, then `docker compose start kafka`.
 **Expect:** the relay reports failures with growing pauses, then catches up without help.

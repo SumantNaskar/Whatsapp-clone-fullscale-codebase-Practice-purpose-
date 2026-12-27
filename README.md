@@ -88,6 +88,28 @@ Then start each process in its own terminal, with `.venv` activated:
 
 The consumers may print `UNKNOWN_TOPIC_OR_PART` until the first message is sent.
 
+## Results
+
+Measured on 27 December 2026 with every container on one desktop (Ryzen 5 5600X, 8 GB for Docker).
+Compare the numbers with each other, not with a real deployment. Each table comes from a script you
+can run yourself while the system is up. Your numbers will differ.
+
+### Crashing the outbox relay
+
+`python -m scripts.crash_test` kills the relay with no chance to clean up. An accepted message is
+one the sender got an ACK for.
+
+| The relay dies | Accepted | In Cassandra | Kafka events | Received | Shown twice | Lost |
+|---|---|---|---|---|---|---|
+| Before writing to Cassandra | 20 | 20 | 20 | 20 | 0 | **0** |
+| Between Cassandra and Kafka | 20 | 20 | 20 | 20 | 0 | **0** |
+| After Kafka, before recording it | 20 | 20 | 40 | 20 | 0 | **0** |
+| At 5 random moments, at 50 messages a second | 966 | 966 | 966 | 966 | 0 | **0** |
+
+In the third row the relay forgot that it had published, so it published all 20 again. The consumer
+recognised the repeats and dropped them. The random kills never hit that short gap, which is why the
+first three rows crash at exact points.
+
 ## Settings
 
 All are environment variables. The defaults match `docker-compose.yml`.

@@ -38,6 +38,33 @@ def test_message_survives_cassandra_being_down(sessions, cassandra):
     cassandra.fail = False
     assert relay(sessions) == (1, 1)
 
+class PowerCut(BaseException):
+    """Not an Exception, so no error handling can soften it."""
+
+@pytest.mark.parametrize("point, events_published", [
+    ("before Cassandra", 1), ("between Cassandra and Kafka", 1), ("after Kafka, before the commit", 2)
+])
+def test_relay_crash_at_any_point_loses_nothing(sessions, cassandra, monkeypatch, point, events_published):
+    published = []
+    def publish(events):
+        published.extend(e.message_id for e in events)
+        return {e.message_id for e in events}
+    def crash(*args):
+        if point.startswith("after"):
+            publish(*args)
+        raise PowerCut
+    monkeypatch.setattr(outbox, "publish_messages", publish)
+    message_id = enqueue(sessions)["message_id"]
+
+    with monkeypatch.context() as rigged:
+        rigged.setattr(outbox, "insert_message" if point.startswith("before") else "publish_messages", crash)
+        with pytest.raises(PowerCut):
+            relay(sessions)
+    assert pending(sessions) == 1  # late, not lost
+
+    assert relay(sessions) == (1, 1)
+    assert published == [message_id]*events_published and len(cassandra.rows) == 1
+
 def test_client_retry_gets_the_original_message(sessions):
     first = enqueue(sessions, client_msg_id="abc")
     assert enqueue(sessions, client_msg_id="abc")["message_id"] == first["message_id"]
