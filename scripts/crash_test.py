@@ -9,6 +9,7 @@ import json
 import subprocess
 import sys
 import uuid
+from contextlib import AsyncExitStack
 from confluent_kafka import Consumer, TopicPartition
 
 from app.cassandra_db import get_chat_history
@@ -20,6 +21,7 @@ CRASH_POINTS = ["before Cassandra", "between Cassandra and Kafka", "after Kafka,
 MESSAGES_PER_POINT = 20
 KILLS = 5
 MESSAGES_PER_SECOND = 50
+SENDERS = 10  # nobody may send that fast alone, see app/rate_limit.py
 
 def end_offsets():
     consumer = Consumer({"bootstrap.servers": KAFKA_BOOTSTRAP_SERVERS, "group.id": "crash-test-"+uuid.uuid4().hex})
@@ -30,8 +32,8 @@ def end_offsets():
     finally:
         consumer.close()
 
-def count_events(chat_id:int, start:dict):
-    """How many Kafka events this chat has since the start offsets. Repeats count."""
+def count_events(chat_ids:set, start:dict):
+    """How many Kafka events these chats have since the start offsets. Repeats count."""
     end = end_offsets()
     consumer = Consumer({"bootstrap.servers": KAFKA_BOOTSTRAP_SERVERS, "group.id": "crash-test-"+uuid.uuid4().hex,
                          "enable.auto.commit": False})
@@ -47,23 +49,30 @@ def count_events(chat_id:int, start:dict):
                 if msg is None or msg.error():
                     raise RuntimeError("Could not read Kafka")
                 position = msg.offset() + 1
-                total += json.loads(msg.value())["chat_id"] == chat_id
+                total += json.loads(msg.value())["chat_id"] in chat_ids
     finally:
         consumer.close()
     return total
 
-async def result_row(name:str, sender:Client, receiver:Client, chat_id:int, texts:list, offsets:dict):
-    everything_arrived = await wait_until(lambda: len(receiver.received) == len(texts), 60)
+async def result_row(name:str, chats:list, texts:list, offsets:dict):
+    """chats holds (sender, receiver, chat_id). Every text was sent once, in one of them."""
+    def acked():
+        return {text for sender, _, _ in chats for text in sender.acked}
+    def received():
+        return {text for _, receiver, _ in chats for text in receiver.received}
+    everything_arrived = await wait_until(lambda: len(received()) == len(texts), 60)
     await asyncio.sleep(1)  # Time for a wrong extra copy to show up
 
-    unpublished = int(sql(f"SELECT count(*) FROM outbox_events WHERE chat_id={chat_id} AND published_at IS NULL")[0][0])
-    history = await asyncio.to_thread(get_chat_history, chat_id, 100_000)
-    events = await asyncio.to_thread(count_events, chat_id, offsets)
-    lost = len(set(sender.acked) - set(receiver.received))
-    passed = (everything_arrived and lost == 0 and unpublished == 0 and len(sender.acked) == len(texts)
+    ids = {chat_id for _, _, chat_id in chats}
+    unpublished = int(sql(f"SELECT count(*) FROM outbox_events WHERE published_at IS NULL "
+                          f"AND chat_id IN ({','.join(map(str, ids))})")[0][0])
+    history = [row for chat_id in ids for row in await asyncio.to_thread(get_chat_history, chat_id, 100_000)]
+    events = await asyncio.to_thread(count_events, ids, offsets)
+    lost = len(acked() - received())
+    passed = (everything_arrived and lost == 0 and unpublished == 0 and len(acked()) == len(texts)
               and sorted(row.content for row in history) == sorted(texts))
-    return [name, len(sender.acked), len(history), events, len(receiver.received),
-            receiver.copies - len(receiver.received), lost, "pass" if passed else "FAIL"]
+    return [name, len(acked()), len(history), events, len(received()),
+            sum(r.copies for _, r, _ in chats) - len(received()), lost, "pass" if passed else "FAIL"]
 
 async def crash_at(point:str, pair:tuple):
     sender_user, receiver_user, chat_id = pair
@@ -83,19 +92,22 @@ async def crash_at(point:str, pair:tuple):
             raise RuntimeError("The relay didn't crash where it should:\n"+crash.stdout+crash.stderr)
 
         await asyncio.to_thread(compose, "start", "relay")
-        row = await result_row("Crash "+point, sender, receiver, chat_id, texts, offsets)
+        row = await result_row("Crash "+point, [(sender, receiver, chat_id)], texts, offsets)
         await asyncio.to_thread(compose, "stop", "relay")
         return row
 
-async def kill_at_random(pair:tuple):
-    sender_user, receiver_user, chat_id = pair
+async def kill_at_random(pairs:list):
     offsets = await asyncio.to_thread(end_offsets)
-    async with Client(sender_user, GATEWAYS[0]) as sender, Client(receiver_user, GATEWAYS[1]) as receiver:
+    async with AsyncExitStack() as sockets:
+        chats = [(await sockets.enter_async_context(Client(sender, GATEWAYS[0])),
+                  await sockets.enter_async_context(Client(receiver, GATEWAYS[1])), chat_id)
+                 for sender, receiver, chat_id in pairs]
         texts, sending = [], True
         async def keep_sending():
             async for n in steady(MESSAGES_PER_SECOND):
                 if not sending:
                     return
+                sender, _, chat_id = chats[n % len(chats)]
                 texts.append(f"random {n}")
                 await sender.send(chat_id, texts[-1])
         sender_task = asyncio.create_task(keep_sending())
@@ -106,16 +118,16 @@ async def kill_at_random(pair:tuple):
         sending = False
         await sender_task
         await asyncio.to_thread(compose, "start", "relay")
-        if not await wait_until(lambda: len(sender.acked) == len(texts), 15):
+        if not await wait_until(lambda: sum(len(s.acked) for s, _, _ in chats) == len(texts), 15):
             raise RuntimeError("Not every message was accepted")
-        return await result_row(f"{KILLS} random kills while sending", sender, receiver, chat_id, texts, offsets)
+        return await result_row(f"{KILLS} random kills while sending", chats, texts, offsets)
 
 async def main():
-    pairs = await make_pairs(len(CRASH_POINTS)+1)
+    pairs = await make_pairs(len(CRASH_POINTS)+SENDERS)
     compose("stop", "relay")
     try:
         rows = [await crash_at(point, pair) for point, pair in zip(CRASH_POINTS, pairs)]
-        rows.append(await kill_at_random(pairs[-1]))
+        rows.append(await kill_at_random(pairs[len(CRASH_POINTS):]))
     finally:
         compose("start", "relay")
     print(table(["Test", "Accepted (ACK)", "In Cassandra", "Kafka events", "Received", "Shown twice", "Lost", "Result"], *rows))

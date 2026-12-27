@@ -70,3 +70,4 @@
 [x] websocket.py: two receipts at the same moment both read the old status, and the late DELIVERED could still replace READ. Now the database takes the maximum. Read-modify-write races.
 [x] tests/test_delivery.py: a failed check left consumers running, so the test run never ended instead of reporting the failure. Cleaning up on every path.
 [x] blocking.py: the workers imported the login code and crashed at startup, because they aren't given the secret key. All tests passed; only the real servers showed it. Least privilege, and testing the real thing.
+[x] websocket.py: one account could send without limit and slow everybody down. Now a token bucket per person. Fairness and overload protection.

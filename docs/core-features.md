@@ -674,3 +674,66 @@ every access, and *least privilege* is from the same paper. Bishop and Dilger, *
 (1996), on TOCTOU.
 
 ---
+
+## 10. Rate limiting: one decision, taken by two gateways at once
+
+**Problem.** One account in a loop can send thousands of messages a second. Every one is stored, relayed, queued and
+delivered, so everybody else waits behind it. We want a limit per *person*, and a person may be connected to several gateways.
+
+**Definitions.** A *token bucket* holds at most *B* tokens and refills at *r* per second. An action takes a token, and without
+one it is refused. A *lost update* happens when two parties read the same value, each compute a new one, and the second write
+wipes out the first. An operation is *atomic* if nobody can observe or disturb it halfway.
+
+**Design.** `app/rate_limit.py` uses *B* = 30 and *r* = 10. Why not simply "10 per second"? Because people are bursty: five short
+messages in two seconds, then nothing for a minute. The bucket permits the burst and still limits the average.
+
+Nothing refills the bucket in the background. It stores how many tokens there were and *when*, and the next visitor works out
+the rest: `tokens = min(B, tokens + elapsed × r)`. A million idle users cost nothing, and their buckets expire.
+
+**Why the limit holds.** Claim: *in any period of T seconds, at most B + r·T messages are accepted*. At the start of the period, the
+bucket holds at most *B* tokens. At most *r·T* are added during it. Every accepted message removes one, and the number of
+tokens never drops below zero. So no more can be removed than were there or were added. ∎
+
+**The proof assumes atomicity.** "Every accepted message removes one" is only true if reading, deciding and writing are one
+step. We measured what happens otherwise, with 100 sends at the same moment on the real Redis:
+
+| Implementation | Accepted, in each of 3 runs | The limit |
+|---|---|---|
+| Read with `HMGET`, decide in Python, write with `HSET` | **100, 100, 100** | 30 |
+| The same steps in a Lua script | 30, 30, 30 | 30 |
+
+The first isn't slightly wrong: it doesn't limit at all. All 100 read "30 tokens left" before any of them wrote. And a flood is
+precisely the situation in which requests arrive together. *The naive version works in every quiet test and fails in the one case
+it was built for.* Redis runs one script at a time, start to finish, so the script turns the three steps into one.
+
+**Whose clock?** The script asks Redis for the time. If each gateway supplied its own, a gateway running a minute ahead would refill
+the bucket for free on every visit.
+
+**When Redis is down** the limit is skipped (*failing open*). It exists to protect the service, and shouldn't be the reason that
+nobody can chat. For a limit on password guesses you would decide the opposite, and *fail closed*.
+
+**What the sender hears.** A refusal contains the message's `client_msg_id` and `retry_after_ms`. Without the second, a client has to
+guess, and clients that guess retry too early. An app should also hold back everything after a refused message, or the
+conversation gets out of order.
+
+**What isn't limited.** `PING`, or a busy user would seem offline. And receipts, because dropping the last one would leave a message
+unread for good. A malicious client could flood those instead, see exercise 2.
+
+**Cost.** One more trip to Redis per message, well under a millisecond. The crash test used to send 50 messages a second as
+one user, more than the limit now allows, so ten users share that rate.
+
+**Evidence.** `tests/test_rate_limit.py` runs the real script with a clock it controls, and checks the claim for two values of *T*.
+`python -m scripts.check_features rate` sends 100 messages at once through both gateways.
+
+**Exercises.**
+1. The simplest limiter counts messages per calendar second. Construct the arrivals that get twice the limit through within one
+   second. Why does the proof above not apply?
+2. Limit receipts without ever losing the last one. Hint: what may the *server* do with ten receipts that it may not do with ten
+   messages?
+3. Redis is itself a shared resource, and one script blocks all others. At how many messages a second does that matter, if a script
+   takes 20 microseconds?
+
+**Further reading.** Jonathan Turner, *New Directions in Communications (or Which Way to the Information Age?)* (1986), which introduced
+the leaky bucket, a close relative. Berenson et al. (1995), as in chapter 4, on lost updates.
+
+---

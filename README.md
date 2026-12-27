@@ -112,7 +112,7 @@ one the sender got an ACK for.
 | Before writing to Cassandra | 20 | 20 | 20 | 20 | 0 | **0** |
 | Between Cassandra and Kafka | 20 | 20 | 20 | 20 | 0 | **0** |
 | After Kafka, before recording it | 20 | 20 | 40 | 20 | 0 | **0** |
-| At 5 random moments, at 50 messages a second | 966 | 966 | 966 | 966 | 0 | **0** |
+| At 5 random moments, while 10 people send 50 messages a second | 989 | 989 | 989 | 989 | 0 | **0** |
 
 In the third row the relay forgot that it had published, so it published all 20 again. The consumer
 recognised the repeats and dropped them. The random kills never hit that short gap, which is why the
@@ -216,5 +216,6 @@ All are environment variables. The defaults match `docker-compose.yml`.
 | `MINIO_ENDPOINT` | `localhost:9000` | How the server reaches storage |
 | `MINIO_PUBLIC_ENDPOINT` | `localhost:9000` | How users reach storage |
 | `PUSH_PROVIDER` | `real` | `fake` logs notifications instead of sending them |
+| `SEND_RATE`, `SEND_BURST` | `10`, `30` | Messages a second one person may send for long, and in one go |
 | `FCM_CREDENTIAL_PATH` | none | Android push |
 | `APNS_KEY_PATH`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_TOPIC` | none | iOS push |

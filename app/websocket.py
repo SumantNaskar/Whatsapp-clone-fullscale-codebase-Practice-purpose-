@@ -16,11 +16,15 @@ from app.connection_manager import manager
 from app.cassandra_db import get_message
 from app.events import utc_iso
 from app.outbox import enqueue, enqueue_message, find_waiting_message
+from app.rate_limit import take
 from app.receipts import record_receipt
 from app.schemas import ClientEnvelope, DeleteIn, EditIn, MessageIn, PingIn, ReactionIn, ReceiptIn, SyncIn, TypingIn
 from app.sync import catch_up
 
 router = APIRouter()
+
+# Catching up reads the log of every chat, so it counts as several messages
+SYNC_COST = 5
 
 def authenticate(token:str):
     with SessionLocal() as db:
@@ -87,16 +91,27 @@ async def websocket_endpoint(websocket:WebSocket, token:str=Query(...), device_i
         # Runs on errors too, so a crashed connection doesn't leave the user online
         await manager.disconnect(user_id, device_id, websocket)
 
-async def send_error(websocket:WebSocket, detail:str, envelope=None):
+async def send_error(websocket:WebSocket, detail:str, envelope=None, **more):
     # client_msg_id tells the client which of its messages was refused
     client_msg_id = getattr(envelope, "client_msg_id", None)
-    await websocket.send_json({"type": "ERROR", "detail": detail, **({"client_msg_id": client_msg_id} if client_msg_id else {})})
+    if client_msg_id:
+        more["client_msg_id"] = client_msg_id
+    await websocket.send_json({"type": "ERROR", "detail": detail, **more})
 
 async def handle_envelope(user_id:int, device_id:str, websocket:WebSocket, envelope):
     if isinstance(envelope, PingIn):
         await manager.heartbeat(user_id, device_id)
         await websocket.send_json({"type": "PONG"})
         return
+
+    # Before any database work, which is what the limit is there to protect.
+    # Receipts are free: a mark that isn't moved would show a message as unread for good
+    if not isinstance(envelope, ReceiptIn):
+        wait = await take(user_id, SYNC_COST if isinstance(envelope, SyncIn) else 1)
+        if wait:
+            if not isinstance(envelope, TypingIn):
+                await send_error(websocket, "Too fast", envelope, retry_after_ms=wait)
+            return
 
     if isinstance(envelope, SyncIn):
         await catch_up(user_id, device_id, websocket, envelope.cursors)

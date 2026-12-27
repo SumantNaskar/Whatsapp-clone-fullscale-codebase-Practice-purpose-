@@ -9,9 +9,10 @@ import asyncio
 import json
 import sys
 import uuid
+from contextlib import AsyncExitStack
 import httpx
 
-from scripts.live import FRONT_DOOR, GATEWAYS, Client, compose, sql, wait_until
+from scripts.live import FRONT_DOOR, GATEWAYS, Client, compose, sql, steady, wait_until
 
 CHECKS = []
 results = []
@@ -202,34 +203,34 @@ async def group_admin():
 
 @feature
 async def history_paging_and_catch_up():
-    alice, bob = await new_people("alice", "bob")
-    chat = await new_chat(alice, bob)
-    first = unique("before the tunnel")
-    missed = [f"{n} "+uuid.uuid4().hex[:6] for n in range(450)]
-    async with alice:
+    bob, *friends = await new_people("bob", *["friend"]*10)
+    group = await new_chat(bob, *friends, title="Busy")
+    async with AsyncExitStack() as sockets:
+        for friend in friends:
+            await sockets.enter_async_context(friend)
         async with bob:
-            await alice.say(chat, first)
-            await bob.got("MESSAGE", content=first)
-        for text in missed:   # Bob is in a tunnel
-            await alice.send(chat, text)
-            await asyncio.sleep(0.01)
-        await wait_until(lambda: len(alice.acked) == 451, 30)
-        async def stored():
-            return (await alice.api("GET", f"/chats/{chat}/messages?limit=1"))[0]["content"]
-        for _ in range(60):
-            if await stored() == missed[-1]:
+            first = await friends[0].say(group, unique("before the tunnel"))
+            await bob.got("MESSAGE", message_id=first["msg_id"])
+        async for n in steady(80):   # Bob is in a tunnel. Together his friends stay within their rate limits
+            if n == 450:
                 break
-            await asyncio.sleep(0.5)
+            await friends[n % 10].send(group, f"{n} "+uuid.uuid4().hex[:6])
+        def acks():
+            return [e for friend in friends for e in friend.envelopes if e["type"] == "ACK"]
+        await wait_until(lambda: len(acks()) == 451, 30)
+        await friends[0].say(group, unique("the last one"))
+        await friends[1].got("MESSAGE", 30, content=list(friends[0].acked)[-1])
+        in_order = [e["msg_id"] for e in sorted(acks(), key=lambda e: (e["sent_at"], uuid.UUID(e["msg_id"]).time))]
         async with bob:
-            caught_up = [e["content"] for e in await bob.sync()]
-            check(f"after a break, Bob gets all {len(missed)} missed messages, in order, once each", caught_up == missed)
+            caught_up = [e["message_id"] for e in await bob.sync() if e["type"] == "MESSAGE"]
+            check(f"after a break, Bob gets all {len(in_order)-1} missed messages, in order, once each", caught_up == in_order[1:])
             check("a second SYNC finds nothing new", await bob.sync() == [])
 
     seen, cursor = [], {}
-    while page := await bob.api("GET", f"/chats/{chat}/messages", params={"limit": 100, **cursor}):
-        seen = [m["content"] for m in page] + seen
+    while page := await bob.api("GET", f"/chats/{group}/messages", params={"limit": 100, **cursor}):
+        seen = [m["message_id"] for m in page] + seen
         cursor = {"before": page[0]["sent_at"], "before_id": page[0]["message_id"]}
-    check("paging back finds every message once, in order", seen == [first, *missed])
+    check("paging back finds every message once, in order", seen == in_order)
 
 @feature
 async def edit_and_delete():
@@ -359,6 +360,28 @@ async def blocking():
         check("and she looks offline to him", not (await bob.api("GET", f"/users/{alice.id}/presence"))["online"])
         await alice.api("DELETE", f"/users/{bob.id}/block")
         check("after unblocking, he can write again", await bob.say(direct, unique("sorry")))
+
+@feature
+async def rate_limit():
+    alice, bob = await new_people("alice", "bob")
+    chat = await new_chat(alice, bob)
+    tablet = Person(alice.user, GATEWAYS[1])
+    tablet.device_id = "tablet"
+    async with alice, tablet, bob:
+        flood = [f"{n} "+uuid.uuid4().hex[:6] for n in range(100)]
+        async with asyncio.TaskGroup() as at_once:   # half through each gateway, all at the same time
+            for n, text in enumerate(flood):
+                at_once.create_task((alice, tablet)[n % 2].send(chat, text))
+        def answers(kind):
+            return [e for person in (alice, tablet) for e in person.envelopes if e["type"] == kind]
+        await wait_until(lambda: len(answers("ACK")) + len(answers("ERROR")) == 100, 15)
+        accepted, refused = len(answers("ACK")), answers("ERROR")
+        check(f"of 100 at once through two gateways, {accepted} are accepted (the burst is 30)", 30 <= accepted <= 40)
+        check("each refusal names its message and how long to wait",
+              all(e["client_msg_id"] in flood and e["retry_after_ms"] > 0 for e in refused))
+        check("Bob's own limit isn't touched", await bob.say(chat, unique("calm down")))
+        await asyncio.sleep(max(e["retry_after_ms"] for e in refused)/1000 + 0.2)
+        check("after waiting, a refused message goes through", await alice.say(chat, refused[0]["client_msg_id"]))
 
 # ---------------------------------------------------------------------------------------------------
 

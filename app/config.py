@@ -16,6 +16,10 @@ KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "127.0.0.1:29092"
 MESSAGE_EVENTS_TOPIC = "message-events"
 CHANNEL_BATCHES_TOPIC = "channel-batches"
 
+# How many messages a second one user may send for long, and how many in one go
+SEND_RATE = float(os.getenv("SEND_RATE", 10))
+SEND_BURST = int(os.getenv("SEND_BURST", 30))
+
 # "fake" logs notifications instead of sending them
 PUSH_PROVIDER = os.getenv("PUSH_PROVIDER", "real")
 
