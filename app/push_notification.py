@@ -25,7 +25,7 @@ class FCMProvider(PushProvider):
     def send(self, device_token:str, title:str, body:str, data:dict):
         message = self._messaging.Message(
             notification = self._messaging.Notification(title=title, body=body),
-            data={k: str(v) for v in data.items()},
+            data={k: str(v) for k, v in data.items()},
             token=device_token
         )
         self._messaging.send(message)

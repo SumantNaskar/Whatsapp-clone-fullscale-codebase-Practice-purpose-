@@ -63,7 +63,7 @@ async def handle_new_message(sender, envelope:dict, db:Session):
         await manager.send_to_user(sender.id, {"type": "ERROR", "detail": "Not a member of this chat"})
         return
 
-    result = insert_message(chat_id, sender,id, content)
+    result = insert_message(chat_id, sender.id, content)
 
     await manager.send_to_user(sender.id, {
         "type": "ACK",

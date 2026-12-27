@@ -1,18 +1,27 @@
 import asyncio
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
-from app.database import engine, Base
+from app.database import init_db
 from app.routes import router as rest_router
 from app.websocket import router as ws_router
 from app.connection_manager import manager
 from app.cassandra_db import get_cassandra_session
 
-Base.metadata.create_all(bind=engine)
-get_cassandra_session()
+def _log_listener_failure(task):
+    if not task.cancelled() and task.exception():
+        print("Pubsub listener stopped: "+repr(task.exception()))
 
-app = FastAPI(title="Whatsapp clone fullscale")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Both calls block while they retry, so keep them off the event loop
+    await asyncio.to_thread(init_db)
+    await asyncio.to_thread(get_cassandra_session)
+
+    listener = asyncio.create_task(manager.start_pubsub_listener())
+    listener.add_done_callback(_log_listener_failure)
+    yield
+    listener.cancel()
+
+app = FastAPI(title="Whatsapp clone fullscale", lifespan=lifespan)
 app.include_router(rest_router)
 app.include_router(ws_router)
-
-@app.on_event("startup")
-async def start_pubsub_listener():
-    asyncio.create_task(manager.start_pubsub_listener())

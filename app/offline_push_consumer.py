@@ -43,7 +43,7 @@ async def handle_event(event):
             if online:
                 continue
 
-            tokens = db.query(PushToken).filter(PushToken.user_id == member.usser_id).all()
+            tokens = db.query(PushToken).filter(PushToken.user_id == member.user_id).all()
             for token_record in tokens:
                 try:
                     provider = get_provider(token_record.platform)

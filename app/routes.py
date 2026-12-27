@@ -9,7 +9,7 @@ from app.models import User, Chat, ChatMember, DeviceKey, PushToken
 from app.schemas import UserCreate, ChatCreate, Token, ChatOut
 from app.auth import hash_password, verify_password, create_access_token, get_current_user
 from app.connection_manager import manager
-from cassandra_db import get_chat_history as cassandra_get_history
+from app.cassandra_db import get_chat_history as cassandra_get_history
 from app.media import generate_upload_url, generate_download_url, ensure_bucket_exists
 
 router = APIRouter()

@@ -1,13 +1,13 @@
 import json
 from confluent_kafka import Producer
-from app.config import KAFKA_BOOTDTRAP_SERVERS
+from app.config import KAFKA_BOOTSTRAP_SERVERS
 
 _producer = None
 
 def get_producer():
     global _producer
     if _producer is None:
-        _producer = Producer({"bootstrap.servers":KAFKA_BOOTDTRAP_SERVERS})
+        _producer = Producer({"bootstrap.servers":KAFKA_BOOTSTRAP_SERVERS})
     return _producer
 
 def publish_message_created(chat_id, message_id, sender_id, sent_at):

@@ -1,7 +1,7 @@
 import time
 import uuid
 from datetime import datetime, timezone
-from cassandra.cluster import Cluster
+from cassandra.cluster import Cluster, NoHostAvailable
 from app.config import CASSANDRA_HOSTS
 
 _session = None
@@ -12,12 +12,13 @@ def get_cassandra_session():
         return _session
     
     for attempt in range(10):
+        # Cluster holds config and connection pools; connect() returns the Session that runs queries
+        cluster = Cluster(CASSANDRA_HOSTS)
         try:
-            session = Cluster(CASSANDRA_HOSTS)
-            session.connect()
+            session = cluster.connect()
             session.execute("""
                 CREATE KEYSPACE IF NOT EXISTS whatsapp
-                WITH replication = {"class": "SimpleStrategy", "replication_factor":"1"}
+                WITH replication = {'class': 'SimpleStrategy', 'replication_factor': '1'}
             """)
             session.set_keyspace("whatsapp")
             session.execute("""
@@ -32,10 +33,11 @@ def get_cassandra_session():
                             status        text,
                             PRIMARY KEY   ((chat_id), sent_at, message_id)
                             ) WITH CLUSTERING ORDER BY (sent_at DESC, message_id DESC)
-            """)
+            """) 
             _session = session
             return _session
-        except ValueError as e:
+        except NoHostAvailable as e:
+            cluster.shutdown()
             print(f"Cassandra not ready yet ({attempt+1}): "+str(e))
             time.sleep(5)
     
@@ -43,8 +45,8 @@ def get_cassandra_session():
 
 def insert_message(chat_id, sender_id, content, message_type="text", media_url=None):
     session = get_cassandra_session()
-    sent_at = time.time(timezone.utc)
-    message_id = uuid
+    sent_at = datetime.now(timezone.utc)
+    message_id = uuid.uuid4()
 
     session.execute("""
         INSERT INTO messages (
@@ -55,7 +57,7 @@ def insert_message(chat_id, sender_id, content, message_type="text", media_url=N
                     content,
                     message_type,
                     media_url,
-                    status,
+                    status
                     )
         VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
     """,
@@ -66,7 +68,7 @@ def insert_message(chat_id, sender_id, content, message_type="text", media_url=N
 def get_chat_history(chat_id, limit=50):
     session = get_cassandra_session()
     rows = session.execute(
-        "SELECT * FROM messages WHERE chat_id=%s and limit=%s",
+        "SELECT * FROM messages WHERE chat_id=%s LIMIT %s",
         (chat_id, limit)
     )
 
@@ -85,7 +87,3 @@ def update_message_status(chat_id, message_id, sent_at, new_status):
     session = get_cassandra_session()
     session.execute("UPDATE messages SET status=%s WHERE chat_id=%s AND message_id=%s AND sent_at=%s",
                     (new_status, chat_id, message_id, sent_at))
-
-
-
-    

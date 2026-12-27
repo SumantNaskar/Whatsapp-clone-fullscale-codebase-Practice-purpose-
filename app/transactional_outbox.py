@@ -130,7 +130,7 @@ class OrderedPollingOutboxPublisher:
 
     def _stream_chat_partition(self, chat_id, events):
         with self.chat_locks[chat_id]:
-            for event in events:
+            for event in events:                                    
                 evt_id = event["event_id"]
                 if self.kill_switch == "CRASH_PRE_PUBLISH" and evt_id == self.kill_event_target:
                     break
