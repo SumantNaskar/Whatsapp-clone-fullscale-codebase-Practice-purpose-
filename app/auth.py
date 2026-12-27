@@ -24,7 +24,8 @@ def verify_password(plain_password:str, hashed_password:str):
 
 def create_access_token(user_id:int, username:str):
     expire = datetime.utcnow() + timedelta(ACCESS_TOKEN_EXPIRE_MINUTES)
-    payload = {"user_id": int(user_id), "username": username, "exp": expire}
+    # sub is the standard JWT subject claim, and the spec requires it to be a string
+    payload = {"sub": str(user_id), "username": username, "exp": expire}
     return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
 
 def decode_access_token(token:str):
@@ -32,22 +33,27 @@ def decode_access_token(token:str):
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         return payload
     except JWTError:
-        raise HTTPException(status_code=401, details="Invalid or expired token")
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
     
+def get_token_user_id(token:str):
+    payload = decode_access_token(token)
+    try:
+        return int(payload["sub"])
+    except (KeyError, ValueError):
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+
 def get_current_user(token:str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
     if not token:
-        raise HTTPException(status_code=401, details="Not authenticated")
-    payload = decode_access_token(token)
-    user_id = int(payload["sub"])
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_id = get_token_user_id(token)
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
-        raise HTTPException(status_code=401, details="User not found")
+        raise HTTPException(status_code=401, detail="User not found")
     return user
 
 def get_current_user_ws_token(token:str, db:Session = Depends(get_db)):
-    payload = decode_access_token(token)
-    user_id = int(payload["sub"])
-    user = db.query(User).filter(User.user_id == user_id).first()
+    user_id = get_token_user_id(token)
+    user = db.query(User).filter(User.id == user_id).first()
     if not user:
-        raise HTTPException(status_code=401, details="User not found")
+        raise HTTPException(status_code=401, detail="User not found")
     return user
