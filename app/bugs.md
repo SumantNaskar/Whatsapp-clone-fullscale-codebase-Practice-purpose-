@@ -81,3 +81,6 @@
 [x] routes.py: a "direct" chat could have three members or one, which the rules for blocking don't cover. Preconditions.
 [x] schemas.py: the character NUL, which Postgres can't store, ended the connection or gave a 500. Validation at the boundary.
 [x] routes.py: the lists of who read a message came back in no particular order, so a client that compares them sees changes that aren't there. Queries have no order unless you ask for one.
+13. Found while limiting logins
+[x] logins.py: passwords could be guessed without limit. Now five failures lock the account and the address for five minutes. Counting before checking.
+[x] logins.py: logging in with an unknown name was answered faster than with a known one, which showed who has an account. Now both check a password. Timing side channels.

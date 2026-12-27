@@ -15,7 +15,8 @@ import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from anyio import from_thread
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import Field
 from sqlalchemy import update
@@ -27,12 +28,14 @@ from app.auth import Login, create_access_token, get_login, hash_password, verif
 from app.connection_manager import manager
 from app.database import get_db
 from app.events import utc
+from app.login_limit import client_address, forgive, take_attempt
 from app.models import LoginSession, PushToken, RefreshToken, User
 from app.schemas import BaseModel, Token, UserCreate, UserLogin
 
 router = APIRouter(prefix="/auth")
 
 REFRESH_TOKEN_LIFETIME = timedelta(days=30)
+NOBODYS_PASSWORD = hash_password(secrets.token_urlsafe(16))
 
 class RefreshRequest(BaseModel):
     refresh_token: str = Field(max_length=200)
@@ -82,10 +85,16 @@ def register(payload:UserCreate, db:Session=Depends(get_db)):
     return _start_session(db, user)
 
 @router.post("/login", response_model=Token)
-def login(payload:UserLogin, db:Session=Depends(get_db)):
+def login(payload:UserLogin, request:Request, db:Session=Depends(get_db)):
+    address = client_address(request)
+    # This function runs in a thread, and the Redis client belongs to the event loop
+    from_thread.run(take_attempt, payload.username, address)
     user = db.query(User).filter(User.username==payload.username).first()
-    if not user or not verify_password(plain_password=payload.password, hashed_password=user.password_hash):
+    # An unknown user costs the same time, or a stopwatch would show which names exist
+    matches = verify_password(payload.password, user.password_hash if user else NOBODYS_PASSWORD)
+    if not user or not matches:
         raise HTTPException(status_code=401, detail="Invalid username or password")
+    from_thread.run(forgive, payload.username, address)
     return _start_session(db, user)
 
 @router.post("/refresh", response_model=Token)

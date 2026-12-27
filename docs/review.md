@@ -105,6 +105,7 @@ list of readers changed, because the query didn't ask for one, and a database pr
 Accepted knowingly. The order is that of importance if this were to become a real service.
 
 1. **Guessing passwords isn't limited.** `POST /auth/login` can be tried without end. Rate limiting covers messages only.
+   *Closed since then, see [chapter 13](core-features.md#13-guessing-passwords-count-first-then-check).*
 2. **`python-jose` has an open vulnerability and no fixed version.** It doesn't affect us today, but replace it, for example with PyJWT.
 3. **Receipts aren't rate limited**, and each costs several database reads.
 4. **Throughput fell by about a fifth**, see the [README](../README.md#what-the-features-cost).

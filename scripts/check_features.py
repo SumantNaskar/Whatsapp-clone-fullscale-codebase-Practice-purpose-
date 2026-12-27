@@ -14,6 +14,7 @@ from contextlib import AsyncExitStack
 import httpx
 from websockets.asyncio.client import connect
 
+from app.connection_manager import redis_client
 from scripts.live import FRONT_DOOR, GATEWAYS, Client, compose, sql, steady, wait_until
 
 CHECKS = []
@@ -453,6 +454,34 @@ async def token_out_of_the_url():
     logs = compose("logs", "nginx", "gateway-a", "gateway-b", "--since", "2m")
     check("the logs show the connection but no token", "GET /ws" in logs
           and not any(p.user[kind] in logs for p in (alice, bob) for kind in ("access_token", "refresh_token")))
+
+@feature
+async def password_guessing():
+    alice, bob = await new_people("alice", "bob")
+    async def try_login(http, name, password, **options):
+        return await http.post("/auth/login", json={"username": name, "password": password}, **options)
+    async def forget(kind):   # this computer would stay locked out for five minutes
+        for key in await redis_client.keys(f"login-failures:{kind}:*"):
+            await redis_client.delete(key)
+    async with httpx.AsyncClient(base_url=FRONT_DOOR, timeout=60) as http:
+        try:
+            await forget("ip")
+            # Different made-up addresses. If nginx passed them on, each would get five attempts of its own
+            answers = await asyncio.gather(*[try_login(http, alice.name, f"guess {n}", headers={"X-Real-IP": f"10.0.0.{n}"})
+                                             for n in range(40)])
+            codes = [a.status_code for a in answers]
+            check(f"of 40 guesses at once, {codes.count(401)} are checked and the rest refused", codes.count(401) == 5 and codes.count(429) == 35)
+            await forget("ip")
+            locked = await try_login(http, alice.name, "check-password")
+            check(f"even the right password must wait ({locked.headers.get('retry-after')} s)", locked.status_code == 429)
+            check("another account isn't affected", (await try_login(http, bob.name, "check-password")).status_code == 200)
+            await forget("ip")
+            spray = [(await try_login(http, unique("nobody"), "password1")).status_code for _ in range(5)]
+            blocked = (await try_login(http, bob.name, "check-password")).status_code
+            check("one password tried on five accounts locks the address", spray == [401]*5 and blocked == 429)
+        finally:
+            await forget("ip")
+            await redis_client.aclose()
 
 # ---------------------------------------------------------------------------------------------------
 

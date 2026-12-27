@@ -10,6 +10,7 @@ x-app: &app
   build: .
   image: whatsapp-clone-app
   environment: &app-env
+    TRUSTED_PROXY: nginx
     DATABASE_URL: postgresql+psycopg://postgres:password@postgres/whatsapp_clone
     REDIS_HOST: redis
     CASSANDRA_HOSTS: cassandra

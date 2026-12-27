@@ -20,6 +20,12 @@ CHANNEL_BATCHES_TOPIC = "channel-batches"
 SEND_RATE = float(os.getenv("SEND_RATE", 10))
 SEND_BURST = int(os.getenv("SEND_BURST", 30))
 
+# After this many wrong passwords, for one account or from one address, logging in is refused for a while
+LOGIN_MAX_FAILURES = int(os.getenv("LOGIN_MAX_FAILURES", 5))
+LOGIN_LOCKOUT_SECONDS = int(os.getenv("LOGIN_LOCKOUT_SECONDS", 300))
+# The host name of our own proxy, whose X-Real-IP header can be believed. Empty if there is none
+TRUSTED_PROXY = os.getenv("TRUSTED_PROXY", "")
+
 # "fake" logs notifications instead of sending them
 PUSH_PROVIDER = os.getenv("PUSH_PROVIDER", "real")
 

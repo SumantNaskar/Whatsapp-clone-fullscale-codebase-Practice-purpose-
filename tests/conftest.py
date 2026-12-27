@@ -23,7 +23,7 @@ app.config.KAFKA_BOOTSTRAP_SERVERS = f"{_broker.host}:{_broker.port}"
 
 from app import (
     auth, cassandra_db, channel_fanout, connection_manager, kafka_consumer, kafka_fanout_consumer,
-    main, models, offline_push_consumer, outbox, rate_limit, routes, sync, websocket
+    login_limit, main, models, offline_push_consumer, outbox, rate_limit, routes, sync, websocket
 )
 from app.database import Base, get_db
 from tests.fakes import FakeCassandra
@@ -69,6 +69,7 @@ def redis(monkeypatch):
     monkeypatch.setattr(connection_manager, "redis_client", client)
     monkeypatch.setattr(kafka_consumer, "redis_client", client)
     monkeypatch.setattr(rate_limit, "redis_client", client)
+    monkeypatch.setattr(login_limit, "redis_client", client)
     return fakeredis.FakeRedis(server=server, decode_responses=True)
 
 @pytest.fixture

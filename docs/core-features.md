@@ -874,19 +874,67 @@ nginx and both gateways for the tokens, and times how long a silent stranger is 
 
 **Further reading.** RFC 6750 (2012), section 5.3, on bearer tokens in URLs, and RFC 6455 (2011), section 10, on the security of WebSockets.
 
+## 13. Guessing passwords: count first, then check
+
+**Problem.** Anybody could try passwords at `/auth/login` without end. The usual remedy is a counter of failures and a lock after
+the fifth. Written the obvious way, it reads: check the password, and if it is wrong, add one. But checking takes about 0.2
+seconds, on purpose. A hundred guesses sent together all begin before the first failure is counted, and all are checked.
+
+**Definitions.** *Brute force* tries many passwords on one account. *Password spraying* tries one common password on many accounts, so that no single
+account sees many failures. To *reserve* is to pay before using, and to be paid back if it turns out not to be owed.
+
+**Design.** `app/login_limit.py` keeps two counters in Redis, since there are two attacks:
+
+| Counter | Stops | Doesn't stop |
+|---|---|---|
+| Per username | Brute force, from however many addresses | Spraying |
+| Per address | Spraying from one place | An attacker with many addresses |
+
+Every attempt is counted **before** its password is looked at. If the password is right, the attempt is given back.
+
+**Why it holds.** Claim: *within one lock period, at most five wrong passwords are checked per account*. A password is only checked after a script
+has found the counter below five and raised it. Redis runs scripts one at a time, so at most five can pass before the counter reaches
+five. Only a right password lowers it. ∎ On the real servers, 40 guesses at the same moment gave 5 answers "wrong" and 35 "try later".
+
+**Two ways around it, both closed.**
+- *Your own account.* If a successful login cleared the address, an attacker could guess four times, log in to an account of their own, and
+  repeat. So success clears the *account*, and gives the *address* only its one attempt back.
+- *A made-up address.* The gateway sees every request coming from nginx, so the real address arrives in the header `X-Real-IP`. Anybody can send
+  that header. nginx therefore overwrites it, and the gateway believes it only if the request really came from nginx. *A header is a claim. What matters is who
+  makes it.*
+
+**What the answers reveal.** Unknown names are counted and refused like known ones. They also take equally long: previously no password was checked for
+them, so the answer came sooner, and a stopwatch could tell which accounts exist.
+
+**When Redis is down**, nobody can log in. Chapter 10 chose the opposite for messages. The question is what the limit protects: there the service from
+overload, here an account from its enemy.
+
+**Cost.** The lock is itself a weapon: five wrong guesses keep Alice out for five minutes, and that can be repeated. She stays logged in on her devices,
+though, as refreshing a token needs no password. And a school or an office often shares one address, so five people who mistype lock out everybody there.
+Real services therefore allow far more failures per address than per account, or ask for a puzzle instead of refusing.
+
+**Evidence.** `tests/test_login_limit.py`, and `python -m scripts.check_features password`.
+
+**Exercises.**
+1. Lower the counter only when the request *ends*, whatever the result. Which guarantee breaks?
+2. The two limits have the same value. Choose better ones, and state how many accounts an attacker with 1,000 addresses can then try per day.
+3. Design a lock that Alice's enemy can't use against her. Hint: what does her phone have that he hasn't?
+
+**Further reading.** NIST SP 800-63B, on limiting guesses. Bonneau, *The Science of Guessing* (2012).
+
 ---
 
 ## Looking back: five ideas that kept returning
 
 | Idea | Where it appeared |
 |---|---|
-| Between looking and acting, the world moves | Two admins leaving (4), reactions (7), receipts (8), blocking (9), rate limits (10), refresh tokens (11) |
+| Between looking and acting, the world moves | Two admins leaving (4), reactions (7), receipts (8), blocking (9), rate limits (10), refresh tokens (11), wrong passwords (13) |
 | Merge results, don't replay steps | Edits (6), reactions (7), watermarks (8) |
 | Whose clock? | Catching up (5), edits (6), receipts (8), blocking (9), rate limits (10) |
 | Announce first, then look | Reconnecting and `READY` (12), logging out (11), the overlap in catching up (5) |
 | Store a reference, and look up the truth late | The log (5), deletions (6), replies (7), sessions (11) |
 
-The first row lists six features with one bug. In each, the cure was the same: *make looking and acting a single step*. What differs is only who
+The first row lists seven features with one bug. In each, the cure was the same: *make looking and acting a single step*. What differs is only who
 provides the step, whether a row lock, a primary key, a write timestamp, a Lua script or a conditional `UPDATE`. If you remember one thing from this
 document, let it be the question: **"what if something happens between these two lines?"**
 

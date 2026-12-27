@@ -23,3 +23,4 @@ has a chapter in [docs/core-features.md](docs/core-features.md). Every ticked fe
 - [x] **10. Rate limiting.** *Token buckets and atomic scripts*
 - [x] **11. Logout, refresh tokens and revocation.** *Stateless versus stateful trust*
 - [x] **12. WebSocket token out of the URL.** *Keeping secrets out of logs*
+- [x] **13. Limiting login attempts**, per account and per address. *Counting before checking*

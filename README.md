@@ -241,5 +241,7 @@ All are environment variables. The defaults match `docker-compose.yml`.
 | `MINIO_PUBLIC_ENDPOINT` | `localhost:9000` | How users reach storage |
 | `PUSH_PROVIDER` | `real` | `fake` logs notifications instead of sending them |
 | `SEND_RATE`, `SEND_BURST` | `10`, `30` | Messages a second one person may send for long, and in one go |
+| `LOGIN_MAX_FAILURES`, `LOGIN_LOCKOUT_SECONDS` | `5`, `300` | Wrong passwords before logging in is refused, and for how long |
+| `TRUSTED_PROXY` | none | Host name of the proxy whose `X-Real-IP` header is believed |
 | `FCM_CREDENTIAL_PATH` | none | Android push |
 | `APNS_KEY_PATH`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_TOPIC` | none | iOS push |
