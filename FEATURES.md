@@ -9,7 +9,7 @@ has a chapter in [docs/core-features.md](docs/core-features.md). Every ticked fe
 - [x] **2. Photo upload in Docker.** *Delegated access with signed URLs*
 
 ## Everyday gaps
-- [ ] **3. User profiles:** display name, photo, and a preset or custom status. *Making illegal states unrepresentable*
+- [x] **3. User profiles:** display name, photo, and a preset or custom status. *Making illegal states unrepresentable*
 - [ ] **4. Group admin:** add, remove, leave, rename, and admin roles. *Invariants under concurrency*
 - [ ] **5. History paging and catch-up** after being offline. *Cursors and the log*
 

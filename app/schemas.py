@@ -45,6 +45,33 @@ class ChatOut(BaseModel):
 class ChannelCreate(BaseModel):
     title: str = Field(min_length=1, max_length=100)
 
+# A status is one of three presets or a custom text, never both. With two optional fields, "busy" with a
+# text and "custom" without one would also be possible, and every reader would have to handle them.
+
+class PresetStatus(BaseModel):
+    model_config = {"extra": "forbid"}
+    kind: Literal["available", "busy", "do_not_disturb"]
+
+class CustomStatus(BaseModel):
+    model_config = {"extra": "forbid"}
+    kind: Literal["custom"]
+    text: str = Field(min_length=1, max_length=100)
+
+Status = Annotated[Union[PresetStatus, CustomStatus], Field(discriminator="kind")]
+
+class ProfileUpdate(BaseModel):
+    """Only the fields that are sent change. null removes a name or photo."""
+    display_name: Optional[str] = Field(default=None, min_length=1, max_length=50)
+    photo_key: Optional[str] = Field(default=None, max_length=100)
+    status: Status = None
+
+class ProfileOut(BaseModel):
+    user_id: int
+    username: str
+    display_name: Optional[str]
+    photo_url: Optional[str]
+    status: Status
+
 # Everything a client may send over the WebSocket. The "type" field picks the model.
 
 class PingIn(BaseModel):

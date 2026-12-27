@@ -148,3 +148,74 @@ against the real storage server. All three get 403.
 (1975), for capabilities and the principle of least privilege. Krawczyk et al., *RFC 2104: HMAC* (1997).
 
 ---
+
+## 3. User profiles: making illegal states unrepresentable
+
+**Problem.** A status is either a preset (*available*, *busy*, *do not disturb*) or a custom text. The
+obvious model is two optional fields, `preset` and `text`. But two optional fields have *four*
+combinations, and only two of them mean anything:
+
+| `preset` | `text` | Meaning |
+|---|---|---|
+| busy | – | Fine |
+| – | "At the library" | Fine |
+| busy | "At the library" | Which one is shown? |
+| – | – | Nothing? Available? An error? |
+
+Every piece of code that reads a status must now decide about the last two rows, and sooner or later two
+of them will decide differently.
+
+**Definitions.** A *sum type* (or *tagged union*) is a type whose values take exactly one of several forms,
+with a tag that says which. A *product type* holds all its fields at once. The table above is what happens
+when a sum is written as a product.
+
+**Design.** `Status` in `app/schemas.py` is a union tagged by `kind`:
+
+```python
+class PresetStatus(BaseModel):
+    kind: Literal["available", "busy", "do_not_disturb"]
+
+class CustomStatus(BaseModel):
+    kind: Literal["custom"]
+    text: str
+```
+
+A preset with a text, or a custom status without one, isn't rejected by an `if` somewhere. There is no way
+to write it down. The WebSocket envelopes use the same technique.
+
+The database has no sum types, so there the rule is a constraint:
+`CHECK ((status_kind = 'custom') = (status_text IS NOT NULL))`. It reads as "custom exactly when there is a
+text".
+
+**Three smaller decisions.**
+
+- *Missing is not null.* In an update, a field that is absent means "leave it", and `null` means "remove
+  it". The code must ask which fields were *sent* (`exclude_unset`), not which have a value.
+- *Store the key, derive the link.* The database keeps the photo's path. The signed link expires in an hour,
+  so it is made for each request. Storing it would store something that is soon false.
+- *Your own photo only.* Uploads go to `{user_id}/...`, so the path shows the owner. The check compares with
+  `"1/"`, including the slash. Without it, user 1 could claim photos of user 11.
+
+**Do not disturb** does what it says: `app/offline_push_consumer.py` skips those users. It reads the status
+when the notification is about to be sent, because that is the moment they would be disturbed.
+
+**Why it holds.** Every status enters through `ProfileUpdate` or directly into the database. The first can't
+represent an illegal value, and the second refuses it. So any status that is *read* is legal, and no reader
+needs to check. This is the general benefit of validating at the boundary: the argument is made once.
+
+**Cost.** Adding a fifth preset means changing both the type and the constraint. That is inconvenient, and
+deliberate: the two can't drift apart without a test failing.
+
+**Evidence.** `tests/test_profiles.py`, especially `test_illegal_statuses_are_refused` and
+`test_the_database_refuses_them_too`.
+
+**Exercises.**
+1. WhatsApp statuses can expire ("in a meeting until 15:00"). Extend the type. Where would you check the time,
+   and what happens if nobody looks at the profile for a week?
+2. Should other users be told live when a status changes? Estimate the number of messages for someone with
+   500 contacts who switches to *busy* and back ten times a day.
+
+**Further reading.** Yaron Minsky, *Effective ML* (2010), where the phrase "make illegal states
+unrepresentable" comes from. Alexis King, *Parse, don't validate* (2019).
+
+---

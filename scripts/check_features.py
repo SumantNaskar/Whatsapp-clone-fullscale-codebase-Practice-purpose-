@@ -117,6 +117,26 @@ async def photo_upload():
         unsigned = link["cdn_url"].split("?")[0]
         check("without a signature nothing can be read", (await http.get(unsigned)).status_code == 403)
 
+@feature
+async def user_profiles():
+    alice, bob = await new_people("alice", "bob")
+    path = f"/users/{alice.id}/profile"
+    check("a new user is available, with no name or photo", (await bob.api("GET", path))["status"] == {"kind": "available"})
+
+    link = await alice.api("POST", "/media/upload-url", {"content_type": "image/png"})
+    photo = uuid.uuid4().bytes
+    async with httpx.AsyncClient() as http:
+        await http.put(link["upload_url"], content=photo, headers={"Content-Type": "image/png"})
+        await alice.api("PATCH", "/me/profile", {"display_name": "Alice L.", "photo_key": link["object_key"],
+                                                 "status": {"kind": "custom", "text": "At the library"}})
+        seen = await bob.api("GET", path)
+        check("Bob sees her name and custom status", seen["display_name"] == "Alice L."
+              and seen["status"] == {"kind": "custom", "text": "At the library"})
+        check("and can load her photo", (await http.get(seen["photo_url"])).content == photo)
+    await bob.api("PATCH", "/me/profile", {"photo_key": link["object_key"]}, expect=403)
+    await alice.api("PATCH", "/me/profile", {"status": {"kind": "busy", "text": "and a text"}}, expect=422)
+    check("Bob can't use her photo as his, and a preset can't carry a text", True)
+
 # ---------------------------------------------------------------------------------------------------
 
 async def main(wanted:list):

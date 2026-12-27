@@ -6,6 +6,7 @@ position for each group, so neither path knows about the other and neither can s
 Run it with: python -m app.offline_push_consumer
 """
 import asyncio
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.channel_fanout import parse_batch, subscribers_in
@@ -13,12 +14,15 @@ from app.config import CHANNEL_BATCHES_TOPIC, PUSH_PROVIDER
 from app.connection_manager import manager
 from app.database import SessionLocal
 from app.kafka_consumer import consume, run_consumers
-from app.models import Chat, ChatMember, PushToken
+from app.models import Chat, ChatMember, PushToken, UserProfile
 from app.push_notification import get_provider, use_fake_providers
 
 async def notify_offline(db:Session, user_ids:list, title:str, body:str, data:dict):
     online = await manager.online_among(user_ids)
-    offline = [user_id for user_id in user_ids if user_id not in online]
+    # The status is read now, not when the message was sent: what matters is whether they mind being disturbed now
+    silent = set(db.scalars(select(UserProfile.user_id).where(
+        UserProfile.user_id.in_(user_ids), UserProfile.status_kind == "do_not_disturb")))
+    offline = [user_id for user_id in user_ids if user_id not in online | silent]
     for token in db.query(PushToken).filter(PushToken.user_id.in_(offline)):
         try:
             result = get_provider(token.platform).send(

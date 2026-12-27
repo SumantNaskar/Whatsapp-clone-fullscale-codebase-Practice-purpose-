@@ -1,5 +1,5 @@
 from sqlalchemy import (
-    Column, Integer, String, Boolean, DateTime, ForeignKey, Index, LargeBinary, Text, UniqueConstraint, Uuid, func
+    CheckConstraint, Column, Integer, String, Boolean, DateTime, ForeignKey, Index, LargeBinary, Text, UniqueConstraint, Uuid, func
 )
 from sqlalchemy.orm import relationship
 from app.database import Base 
@@ -12,6 +12,22 @@ class User(Base):
     password_hash = Column(String(255), nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
+
+class UserProfile(Base):
+    """What a user shows about themselves. Created when they first change something."""
+    __tablename__ = "user_profiles"
+
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    display_name = Column(String(50), nullable=True)
+    photo_key = Column(String(100), nullable=True)
+    status_kind = Column(String(20), nullable=False, default="available", server_default="available")
+    status_text = Column(String(100), nullable=True)
+
+    __table_args__ = (
+        # The API checks this too. The database has the last word, whoever writes to it
+        CheckConstraint("status_kind IN ('available', 'busy', 'do_not_disturb', 'custom')", name="ck_status_kind"),
+        CheckConstraint("(status_kind = 'custom') = (status_text IS NOT NULL)", name="ck_status_text"),
+    )
 
 class Chat(Base):
     __tablename__ = "chats"
