@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from app.config import GATEWAY_ID
 from app.database import init_db
+from app.groups import router as groups_router
 from app.profiles import router as profiles_router
 from app.routes import router as rest_router
 from app.websocket import router as ws_router
@@ -27,6 +28,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Whatsapp clone fullscale", lifespan=lifespan)
 app.include_router(rest_router)
 app.include_router(profiles_router)
+app.include_router(groups_router)
 app.include_router(ws_router)
 
 @app.get("/health")

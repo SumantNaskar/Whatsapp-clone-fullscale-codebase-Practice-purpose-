@@ -36,18 +36,25 @@ def _find_duplicate(db:Session, sender_id:int, client_msg_id:str):
         OutboxEvent.sender_id == sender_id, OutboxEvent.client_msg_id == client_msg_id
     ).first()
 
-def enqueue_message(db:Session, chat_id:int, sender_id:int, content:str, client_msg_id:str=None):
-    """Commit a message to the outbox. A retry with the same client_msg_id returns the original."""
+def add_event(db:Session, chat_id:int, sender_id:int, kind:str, payload:dict=None, content:str="", client_msg_id:str=None):
+    """Add an event without committing, so that it stands or falls with the caller's other changes."""
+    now = datetime.now(timezone.utc)
+    # Cassandra keeps milliseconds. Rounding here gives every store and client the same value
+    sent_at = now.replace(microsecond=now.microsecond//1000*1000)
+    # A TimeUUID sorts by creation time, so messages in the same millisecond stay in order.
+    # Unlike uuid.uuid1(), this doesn't put the server's MAC address in the id.
+    event = OutboxEvent(
+        message_id=uuid_from_time(now), chat_id=chat_id, sender_id=sender_id, kind=kind,
+        payload=payload, content=content, client_msg_id=client_msg_id, sent_at=sent_at
+    )
+    db.add(event)
+    return event
+
+def enqueue(db:Session, chat_id:int, sender_id:int, kind:str, payload:dict=None, content:str="", client_msg_id:str=None):
+    """Commit one event. A retry with the same client_msg_id returns the original."""
     event = _find_duplicate(db, sender_id, client_msg_id)
     if event is None:
-        sent_at = datetime.now(timezone.utc)
-        # A TimeUUID sorts by creation time, so messages in the same millisecond stay in order.
-        # Unlike uuid.uuid1(), this doesn't put the server's MAC address in the id.
-        event = OutboxEvent(
-            message_id=uuid_from_time(sent_at), chat_id=chat_id, sender_id=sender_id,
-            client_msg_id=client_msg_id, content=content, sent_at=sent_at
-        )
-        db.add(event)
+        event = add_event(db, chat_id, sender_id, kind, payload, content, client_msg_id)
         try:
             db.commit()
         except IntegrityError:
@@ -57,6 +64,14 @@ def enqueue_message(db:Session, chat_id:int, sender_id:int, content:str, client_
             if event is None:
                 raise
     return {"message_id": event.message_id, "sent_at": event.sent_at}
+
+def enqueue_message(db:Session, chat_id:int, sender_id:int, content:str, client_msg_id:str=None):
+    return enqueue(db, chat_id, sender_id, "MESSAGE", content=content, client_msg_id=client_msg_id)
+
+def store(event:OutboxEvent):
+    """Write what this event changes to Cassandra. The relay may repeat this after a crash."""
+    if event.kind == "MESSAGE":
+        insert_message(event.chat_id, event.sender_id, event.content, event.message_id, event.sent_at)
 
 def relay_batch(db:Session):
     """Publish the oldest waiting messages. Returns how many were waiting and how many were sent."""
@@ -75,7 +90,7 @@ def relay_batch(db:Session):
 
     # History first: consumers read the message from Cassandra when the Kafka event arrives
     for event in events:
-        insert_message(event.chat_id, event.sender_id, event.content, event.message_id, event.sent_at)
+        store(event)
 
     delivered = publish_messages(events)
     for event in events:

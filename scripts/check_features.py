@@ -137,6 +137,35 @@ async def user_profiles():
     await alice.api("PATCH", "/me/profile", {"status": {"kind": "busy", "text": "and a text"}}, expect=422)
     check("Bob can't use her photo as his, and a preset can't carry a text", True)
 
+@feature
+async def group_admin():
+    alice, bob, carol, dave = await new_people("alice", "bob", "carol", "dave")
+    group = await new_chat(alice, bob, carol, title="Team")
+    async with alice, bob, carol:
+        await alice.say(group, unique("before Dave"))
+        await alice.api("POST", f"/chats/{group}/members", {"username": dave.name})
+        check("Bob is told live that Dave was added", await bob.got("GROUP_UPDATE", action="added", user_id=dave.id))
+        text = unique("welcome Dave")
+        await alice.say(group, text)
+        await bob.got("MESSAGE", content=text)
+        history = await dave.api("GET", f"/chats/{group}/messages")
+        check("Dave sees only what was said since he joined", [m["content"] for m in history] == [text])
+        await bob.api("PATCH", f"/chats/{group}", {"title": "Bob's"}, expect=403)
+        check("a member can't rename the group", True)
+        await alice.api("DELETE", f"/chats/{group}/members/{carol.id}")
+        check("Carol hears that she was removed", await carol.got("GROUP_UPDATE", action="removed", user_id=carol.id))
+        await carol.send(group, "am I still here?")
+        check("and can't write any more", await carol.got("ERROR", detail="Not a member of this chat"))
+
+    async def two_admins_leave():
+        group = await new_chat(alice, bob, carol, title="Race")
+        await alice.api("PUT", f"/chats/{group}/members/{bob.id}/role", {"role": "admin"})
+        await asyncio.gather(alice.api("DELETE", f"/chats/{group}/members/{alice.id}"),
+                             bob.api("DELETE", f"/chats/{group}/members/{bob.id}"))
+        return [m["role"] for m in await carol.api("GET", f"/chats/{group}/members")] == ["admin"]
+    outcomes = [await two_admins_leave() for _ in range(20)]
+    check(f"two admins leaving at once always leave one behind ({sum(outcomes)} of 20)", all(outcomes))
+
 # ---------------------------------------------------------------------------------------------------
 
 async def main(wanted:list):

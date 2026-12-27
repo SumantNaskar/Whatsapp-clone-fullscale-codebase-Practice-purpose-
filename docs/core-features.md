@@ -219,3 +219,88 @@ deliberate: the two can't drift apart without a test failing.
 unrepresentable" comes from. Alexis King, *Parse, don't validate* (2019).
 
 ---
+
+## 4. Group admin: an invariant that two correct requests can break
+
+**Problem.** A group must always have an admin, or nobody can ever add or remove people again. So when an
+admin leaves, the code checks whether another one remains. Now let the last two admins, Alice and Bob,
+leave at the same moment:
+
+| Step | Alice's request | Bob's request |
+|---|---|---|
+| 1 | Is there another admin? Yes, Bob | |
+| 2 | | Is there another admin? Yes, Alice |
+| 3 | Remove Alice | |
+| 4 | | Remove Bob |
+
+Each request is correct on its own. Together they leave a group that nobody can run. We removed the
+protection described below and ran this race 50 times on real Postgres. **It broke the group 50 times out
+of 50.** With the protection, it broke none.
+
+**Definitions.** An *invariant* is a statement that must be true whenever nobody is in the middle of a change.
+*Write skew* is the anomaly above: two transactions read the same data, then write *different* rows, and the
+combined result violates something both had checked. Since they never write the same row, the database sees
+no conflict. *Serializable* means that the outcome equals that of running the transactions one after another
+in some order.
+
+**Design.** Every change to a group starts by locking the group's row (`lock_group` in `app/groups.py`):
+
+```sql
+SELECT * FROM chats WHERE id = 7 FOR NO KEY UPDATE
+```
+
+The row's contents aren't needed. It serves as the one thing both transactions touch, which turns an
+invisible conflict into an ordinary wait. If no admin remains after somebody leaves, the member who joined
+first is promoted.
+
+**Why it holds.** Call the invariant *I*. Suppose *I* holds before a change.
+
+1. A change holds the lock from before its first read until its commit. So for any two changes to the same
+   group, one commits before the other reads.
+2. Each change ends by checking for an admin and promoting one, or refuses. So a change that starts from a
+   state where *I* holds ends in one where *I* holds.
+3. By induction over the order of commits, *I* always holds.
+
+Step 1 assumes that *every* change takes the lock. The database doesn't enforce that. A future endpoint that
+forgets it would bring the bug back, which is the weakness of explicit locks.
+
+**The change and its announcement.** Members should be told when somebody is added. That is the dual write
+problem from [the guide](guide.md#3-saving-and-sending-the-outbox) again: a database and a message broker
+have to agree. The outbox now carries events of any `kind`, and `announce` adds one *without committing*. The
+endpoint then commits both together. Either Dave is in the group and everybody hears of it, or neither.
+
+**Changing a table that is in use.** Roles need a new column, and there was already a database with 5,000 group
+members in it. `create_all` only creates missing tables, so `app/migrations.py` adds the column, and
+follows one rule: old and new code run side by side during a deployment, so *a step may only add things that
+old code can ignore*. Existing groups had no recorded creator, so the earliest member became the admin. That
+is a guess, and the migration says so.
+
+**Two decisions about information.**
+- Strangers get "No such group" both for a group that doesn't exist and for one they aren't in. Different
+  answers would let anyone discover which groups exist.
+- New members don't see messages from before they joined.
+
+**Cost.** Changes to one group now happen one at a time. Groups change rarely, so nobody notices. The lock
+mode matters, though. Every new message refers to the same `chats` row, and a plain `FOR UPDATE` would make
+messages wait for admin work. `FOR NO KEY UPDATE` doesn't.
+
+The alternative is `SERIALIZABLE` isolation, where Postgres detects write skew itself and aborts one of the
+transactions. Then no endpoint can forget a lock, but every caller must be ready to retry.
+
+**Evidence.** `tests/test_groups.py` covers the rules. The race needs real row locks, so
+`python -m scripts.check_features group` runs it 20 times on the real database.
+
+**Exercises.**
+1. The gateway checks membership, then saves the message in a second transaction. Construct an interleaving
+   in which someone who has been removed still gets a message in. Is it a bug? What would "removed" have to
+   mean for it to be one?
+2. "At most 256 members per group" is another invariant. Does the existing lock protect it? What if groups
+   could also be joined by an invitation link?
+3. Write the migration that *renames* the column `role`, given that old and new code run together. How many
+   deployments do you need?
+
+**Further reading.** Berenson et al., *A Critique of ANSI SQL Isolation Levels* (1995), which defines write
+skew. Martin Kleppmann, *Designing Data-Intensive Applications* (2017), chapter 7. Scott Ambler and Pramod
+Sadalage, *Refactoring Databases* (2006).
+
+---

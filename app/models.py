@@ -1,5 +1,5 @@
 from sqlalchemy import (
-    CheckConstraint, Column, Integer, String, Boolean, DateTime, ForeignKey, Index, LargeBinary, Text, UniqueConstraint, Uuid, func
+    CheckConstraint, Column, Integer, String, Boolean, DateTime, ForeignKey, Index, JSON, LargeBinary, Text, UniqueConstraint, Uuid, func
 )
 from sqlalchemy.orm import relationship
 from app.database import Base 
@@ -45,10 +45,14 @@ class ChatMember(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     chat_id = Column(Integer, ForeignKey("chats.id"), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    role = Column(String(10), nullable=False, default="member", server_default="member")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     chat = relationship("Chat", back_populates="members")
     user = relationship("User")
+
+    # Nobody joins twice. It also finds a chat's members quickly, which happens for every message
+    __table_args__ = (Index("uq_chat_member", "chat_id", "user_id", unique=True),)
 
 class Channel(Base):
     """A chat where only the owner posts. The owner is its only ChatMember, so every rule about
@@ -88,7 +92,7 @@ class PushToken(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 class OutboxEvent(Base):
-    """A message that is accepted but may not have reached Cassandra and Kafka yet. See app/outbox.py."""
+    """Something that is accepted but may not have reached Cassandra and Kafka yet. See app/outbox.py."""
     __tablename__ = "outbox_events"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -96,7 +100,9 @@ class OutboxEvent(Base):
     chat_id = Column(Integer, ForeignKey("chats.id"), nullable=False)
     sender_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     client_msg_id = Column(String(64), nullable=True)
-    content = Column(Text, nullable=False)
+    kind = Column(String(20), nullable=False, default="MESSAGE", server_default="MESSAGE")
+    content = Column(Text, nullable=False, default="")
+    payload = Column(JSON, nullable=True)
     sent_at = Column(DateTime(timezone=True), nullable=False)
     published_at = Column(DateTime(timezone=True), nullable=True)
 

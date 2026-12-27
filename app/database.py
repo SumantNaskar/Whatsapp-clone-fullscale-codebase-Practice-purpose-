@@ -4,6 +4,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
 from app.config import DATABASE_URL
+from app.migrations import migrate
 
 MAX_CONNECTIONS = 15
 engine = create_engine(DATABASE_URL, pool_size=MAX_CONNECTIONS, max_overflow=0)
@@ -24,6 +25,8 @@ def init_db():
                 if connection.dialect.name == "postgresql":
                     connection.execute(text("SELECT pg_advisory_xact_lock(:id)"), {"id": SETUP_LOCK_ID})
                 Base.metadata.create_all(bind=connection)
+                if connection.dialect.name == "postgresql":
+                    migrate(connection)
             return
         except OperationalError as e:
             print(f"Postgres not ready yet ({attempt+1}): "+str(e))

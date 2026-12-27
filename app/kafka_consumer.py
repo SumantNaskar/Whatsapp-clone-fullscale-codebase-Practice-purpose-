@@ -19,6 +19,9 @@ def parse_event(raw):
         "message_id": uuid.UUID(event["message_id"]),
         "sender_id": int(event["sender_id"]),
         "sent_at": datetime.fromisoformat(event["sent_at"]),
+        # Events published before these fields existed are still in Kafka after an upgrade
+        "kind": event.get("kind", "MESSAGE"),
+        "payload": event.get("payload"),
         # What a repeat is recognised by
         "event_id": event["message_id"]
     }

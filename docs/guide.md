@@ -543,7 +543,8 @@ Good next exercises, roughly easiest first:
    consumer lag, and pass one id through every step.
 5. **Tokens in URLs.** The WebSocket token is in the query string, where logs can record it. Send it
    as the first message instead.
-6. **Schema changes.** `create_all` adds tables but never alters them. Use Alembic.
+6. **Schema changes.** `app/migrations.py` runs a list of steps in order. Replace it with Alembic, and find out
+   what that adds.
 7. **Atomic cleanup.** `disconnect` reads a Redis key and then deletes it. Make that one step with a
    Lua script.
 8. **Big groups.** Channels are split into batches, but groups aren't. Could a group with 10,000
@@ -554,9 +555,6 @@ Good next exercises, roughly easiest first:
     and stop one.
 11. **Garbage collector pauses.** A gateway with 25,000 sockets sometimes freezes for 2 seconds. Run
     four gateways instead of two and measure again.
-12. **A missing index.** Every message looks up `chat_members` by `chat_id`, which has no index.
-    Measure the query with 100,000 rows, add the index, and measure again.
-
 ## 14. Glossary
 
 | Term | Meaning here |

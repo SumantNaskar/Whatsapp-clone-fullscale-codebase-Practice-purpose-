@@ -64,11 +64,16 @@ def insert_message(chat_id, sender_id, content, message_id, sent_at, message_typ
     """,
         (chat_id,sent_at,message_id,sender_id,content,message_type,media_url,"SENT",write_timestamp))
 
-def get_chat_history(chat_id, limit=50):
+def get_chat_history(chat_id, limit=50, since=None):
+    """The newest messages, newest first. since leaves out anything older than that time."""
     session = get_cassandra_session()
+    conditions, params = ["chat_id=%s"], [chat_id]
+    if since is not None:
+        conditions.append("sent_at >= %s")
+        params.append(since)
     rows = session.execute(
-        "SELECT * FROM messages WHERE chat_id=%s LIMIT %s",
-        (chat_id, limit)
+        "SELECT * FROM messages WHERE "+" AND ".join(conditions)+" LIMIT %s",
+        (*params, limit)
     )
 
     return list(rows)

@@ -56,3 +56,8 @@
 [x] media.py: with storage down, each upload request waited through long timeouts while holding one of 15 database connections. Short timeouts, and failing in isolation.
 [x] routes.py: any content type could be uploaded and was served back as that type, including web pages. Allowlists.
 [x] media.py: two first uploads at the same moment could both try to create the bucket, and one got a 500. Check-then-act races.
+[x] models.py: nothing stopped somebody from being in a chat twice, and finding a chat's members read the whole table for every message. One unique index fixes both. Constraints and indexes.
+[x] database.py: create_all never changes existing tables, so any new column would have broken a database already in use. Now app/migrations.py. Schema evolution.
+[x] routes.py: history returned UTC times without saying so. A phone in India would show them five and a half hours off. Time zones at the boundary.
+[x] routes.py: someone who was added to a group could have read everything said before they joined. Authorisation over time.
+[x] outbox.py: Postgres kept microseconds and Cassandra milliseconds, so one message had two different times. One representation everywhere.

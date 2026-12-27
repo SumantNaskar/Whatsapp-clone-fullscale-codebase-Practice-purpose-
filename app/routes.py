@@ -13,7 +13,9 @@ from app.schemas import UserCreate, UserLogin, ChatCreate, ChannelCreate, Token,
 from app.auth import hash_password, verify_password, create_access_token, get_current_user
 from app.connection_manager import manager
 from app.cassandra_db import get_chat_history as cassandra_get_history
+from app.events import message_fields
 from app.media import generate_upload_url, generate_download_url, ensure_bucket_exists
+from app.outbox import add_event
 
 router = APIRouter()
 
@@ -57,7 +59,11 @@ def create_chat(payload:ChatCreate, current_user:User=Depends(get_current_user),
     db.flush()
 
     for user_id in {current_user.id} | {m.id for m in members}:
-        db.add(ChatMember(chat_id=chat.id, user_id=user_id))
+        # In a chat between two people nobody is in charge
+        role = "admin" if payload.is_group and user_id == current_user.id else "member"
+        db.add(ChatMember(chat_id=chat.id, user_id=user_id, role=role))
+    if payload.is_group:
+        add_event(db, chat.id, current_user.id, "GROUP", {"action": "created", "title": payload.title})
     db.commit()
     db.refresh(chat)
     return chat
@@ -122,18 +128,10 @@ def get_chat_history(chat_id:int, limit:int=Query(50, ge=1, le=200),
     if not membership and not db.get(ChannelSubscriber, (chat_id, current_user.id)):
         raise HTTPException(status_code=403, detail="Not a member of this chat")
 
-    rows = cassandra_get_history(chat_id, limit=limit)
-    return [
-        {
-            "chat_id": r.chat_id,
-            "sent_at": r.sent_at.isoformat(),
-            "message_id": str(r.message_id),
-            "sender_id": r.sender_id,
-            "content": r.content,
-            "status": r.status
-        }
-        for r in reversed(rows)
-    ]
+    # What a group said before you joined wasn't said to you. A channel is public, so there it's all visible
+    since = membership.created_at if membership else None
+    rows = cassandra_get_history(chat_id, limit=limit, since=since)
+    return [{**message_fields(r), "status": r.status} for r in reversed(rows)]
 
 @router.get("/users/{user_id}/presence")
 async def get_presence(user_id:int, current_user:User=Depends(get_current_user)):

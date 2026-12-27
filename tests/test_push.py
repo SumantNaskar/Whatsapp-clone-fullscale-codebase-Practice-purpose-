@@ -38,7 +38,7 @@ def test_do_not_disturb_silences_notifications(client, sessions, pushed):
     add_tokens(sessions, {2: "bobs"})
     for kind, expected in (("do_not_disturb", 0), ("busy", 1)):
         client.patch("/me/profile", json={"status": {"kind": kind}}, headers=headers(2))
-        client.portal.call(offline_push_consumer.handle_event, {"chat_id": 1, "sender_id": 1})
+        client.portal.call(offline_push_consumer.handle_event, {"kind": "MESSAGE", "chat_id": 1, "sender_id": 1})
         assert len(pushed) == expected
 
 def test_one_bad_token_does_not_stop_the_rest(client, sessions, pushed):
@@ -46,7 +46,7 @@ def test_one_bad_token_does_not_stop_the_rest(client, sessions, pushed):
         db.add(models.ChatMember(chat_id=1, user_id=3))
         db.commit()
     add_tokens(sessions, {2: "broken", 3: "eves"})
-    event = {"chat_id": 1, "sender_id": 1}
+    event = {"kind": "MESSAGE", "chat_id": 1, "sender_id": 1}
     client.portal.call(offline_push_consumer.handle_event, event)
     assert [token for token, _ in pushed] == ["eves"]
 

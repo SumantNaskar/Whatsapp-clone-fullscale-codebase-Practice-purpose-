@@ -20,6 +20,7 @@ from app.cassandra_db import get_message
 from app.config import CHANNEL_BATCHES_TOPIC
 from app.connection_manager import manager
 from app.database import SessionLocal
+from app.events import message_envelope
 from app.kafka_consumer import parse_event, run_consumer
 from app.kafka_producer import publish_channel_batches
 from app.models import ChannelSubscriber
@@ -64,14 +65,7 @@ async def handle_batch(batch:dict):
     message_row = get_message(chat_id, batch["message_id"], batch["sent_at"])
     if message_row is None:
         return
-    await manager.send_to_many(user_ids, {
-        "type": "MESSAGE",
-        "chat_id": chat_id,
-        "message_id": str(batch["message_id"]),
-        "sender_id": batch["sender_id"],
-        "content": message_row.content,
-        "sent_at": batch["sent_at"].isoformat()
-    })
+    await manager.send_to_many(user_ids, message_envelope(message_row))
 
 if __name__ == "__main__":
     print("Channel fan-out worker started")

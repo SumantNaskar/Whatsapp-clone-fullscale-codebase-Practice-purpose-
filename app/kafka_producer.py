@@ -4,6 +4,7 @@ from confluent_kafka import Producer
 from app.config import CHANNEL_BATCHES_TOPIC, KAFKA_BOOTSTRAP_SERVERS, MESSAGE_EVENTS_TOPIC
 
 FLUSH_TIMEOUT_SECONDS = 10
+FIELDS = ("chat_id", "message_id", "sender_id", "sent_at", "kind", "payload")
 
 _producer = None
 
@@ -35,17 +36,23 @@ def _publish(topic:str, messages:list):
     producer.flush(FLUSH_TIMEOUT_SECONDS)
     return delivered
 
+def _encode(event):
+    """The fields every event has. Content isn't one of them: consumers read it from Cassandra."""
+    return {
+        "chat_id": event["chat_id"],
+        "message_id": str(event["message_id"]),
+        "sender_id": event["sender_id"],
+        "sent_at": event["sent_at"].isoformat(),
+        "kind": event.get("kind", "MESSAGE"),
+        "payload": event.get("payload")
+    }
+
 def publish_messages(events):
     """Publish outbox events and return the ids that Kafka confirmed."""
     # The key picks the partition, and Kafka only keeps order within a partition.
     # Keying by chat keeps each chat in order.
     return _publish(MESSAGE_EVENTS_TOPIC, [
-        (event.message_id, str(event.chat_id), {
-            "chat_id": event.chat_id,
-            "message_id": str(event.message_id),
-            "sender_id": event.sender_id,
-            "sent_at": event.sent_at.isoformat()
-        })
+        (event.message_id, str(event.chat_id), _encode({c: getattr(event, c) for c in FIELDS}))
         for event in events
     ])
 
@@ -54,14 +61,7 @@ def publish_channel_batches(event:dict, ranges:list):
     # Keyed by position, so batches spread over the partitions, but batch 7 of every post goes to
     # the same one. Subscribers therefore get a channel's posts in order.
     delivered = _publish(CHANNEL_BATCHES_TOPIC, [
-        (after, f"{event['chat_id']}:{position}", {
-            "chat_id": event["chat_id"],
-            "message_id": str(event["message_id"]),
-            "sender_id": event["sender_id"],
-            "sent_at": event["sent_at"].isoformat(),
-            "after": after,
-            "until": until
-        })
+        (after, f"{event['chat_id']}:{position}", {**_encode(event), "after": after, "until": until})
         for position, (after, until) in enumerate(ranges)
     ])
     if len(delivered) < len(ranges):

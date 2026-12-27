@@ -35,6 +35,8 @@ async def notify_offline(db:Session, user_ids:list, title:str, body:str, data:di
             print(f"Push to user {token.user_id} failed: {e!r}")
 
 async def handle_event(event:dict):
+    if event["kind"] != "MESSAGE":
+        return
     chat_id = event["chat_id"]
     with SessionLocal() as db:
         # A channel's only member is its owner, so channel posts notify nobody here
