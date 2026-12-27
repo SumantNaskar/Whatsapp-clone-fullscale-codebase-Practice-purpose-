@@ -85,6 +85,14 @@ services:
     <<: *worker
     command: python -m app.channel_fanout
 
+  # Without Apple or Google accounts, it logs each notification: docker compose logs offline-push
+  offline-push:
+    <<: *worker
+    command: python -m app.offline_push_consumer
+    environment:
+      <<: *app-env
+      PUSH_PROVIDER: fake
+
   # Not a service: runs one script inside the network, for tests too big for this computer's ports.
   # docker compose run --rm tools python -m scripts.channel_test
   tools:

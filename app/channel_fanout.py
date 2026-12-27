@@ -50,13 +50,16 @@ def parse_batch(raw):
     until = None if batch["until"] is None else int(batch["until"])
     return {**event, "after": after, "until": until, "event_id": f"{event['message_id']}:{after}"}
 
-async def handle_batch(batch:dict):
-    chat_id = batch["chat_id"]
-    in_range = [ChannelSubscriber.chat_id == chat_id, ChannelSubscriber.user_id > batch["after"]]
+def subscribers_in(db:Session, batch:dict):
+    in_range = [ChannelSubscriber.chat_id == batch["chat_id"], ChannelSubscriber.user_id > batch["after"]]
     if batch["until"] is not None:
         in_range.append(ChannelSubscriber.user_id <= batch["until"])
+    return db.scalars(select(ChannelSubscriber.user_id).where(*in_range)).all()
+
+async def handle_batch(batch:dict):
+    chat_id = batch["chat_id"]
     with SessionLocal() as db:
-        user_ids = db.scalars(select(ChannelSubscriber.user_id).where(*in_range)).all()
+        user_ids = subscribers_in(db, batch)
 
     message_row = get_message(chat_id, batch["message_id"], batch["sent_at"])
     if message_row is None:

@@ -9,6 +9,8 @@ is part of the lesson.
 | Read this | For |
 |---|---|
 | [docs/guide.md](docs/guide.md) | The course: concepts, the code behind each, and labs that break things on purpose |
+| [FEATURES.md](FEATURES.md) | Every feature, and the concept behind it |
+| [docs/core-features.md](docs/core-features.md) | The second course: what it takes to build each feature well |
 | [app/bugs.md](app/bugs.md) | Every bug this project had, by layer, with the concept it teaches |
 | [tests/](tests) | Each concept as a small runnable example |
 
@@ -51,6 +53,7 @@ docker compose up -d --build --wait
 | `relay` | Outbox relay | |
 | `fanout` | Fan-out consumer | |
 | `channel-fanout` | Delivers channel posts in batches | |
+| `offline-push` | Notifies people who aren't connected. Here it only logs what it would send | |
 | `postgres`, `redis`, `cassandra`, `kafka` | The stores | 5432, 6379, 9042, 29092 |
 
 Watch two users talk, then follow one message across both gateways and into every store:
@@ -58,6 +61,7 @@ Watch two users talk, then follow one message across both gateways and into ever
 ```powershell
 python -m scripts.demo
 python -m scripts.check_two_gateways
+python -m scripts.check_features     # every feature in FEATURES.md, on the real servers
 ```
 
 The REST API is documented at <http://localhost:8000/docs>. `docker compose logs -f relay fanout`
@@ -210,5 +214,6 @@ All are environment variables. The defaults match `docker-compose.yml`.
 | `KAFKA_BOOTSTRAP_SERVERS` | `127.0.0.1:29092` | |
 | `MINIO_ENDPOINT` | `localhost:9000` | How the server reaches storage |
 | `MINIO_PUBLIC_ENDPOINT` | `localhost:9000` | How users reach storage |
+| `PUSH_PROVIDER` | `real` | `fake` logs notifications instead of sending them |
 | `FCM_CREDENTIAL_PATH` | none | Android push |
 | `APNS_KEY_PATH`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_TOPIC` | none | iOS push |

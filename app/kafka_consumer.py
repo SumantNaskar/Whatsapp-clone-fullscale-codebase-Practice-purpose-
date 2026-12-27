@@ -73,8 +73,16 @@ async def consume(group_id:str, handle_event, topic:str=None, parse=parse_event)
         consumer.close()
 
 def run_consumer(group_id:str, handle_event, **options):
+    run_consumers(consume(group_id, handle_event, **options))
+
+def run_consumers(*consumers):
+    """Run one or more consume() calls in this process until it is told to stop."""
     # Without this, a normal shutdown (SIGTERM) skips the finally block above. Kafka would then keep
     # this consumer's partitions reserved until its session timeout, and pause delivery for 45 seconds
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+
+    async def run_all():
+        # If one fails, they all stop, and Docker restarts the process. Half a worker would be harder to notice
+        await asyncio.gather(*consumers)
     # One event loop for the whole process: the async Redis client is tied to the loop it first runs on
-    asyncio.run(consume(group_id, handle_event, **options))
+    asyncio.run(run_all())

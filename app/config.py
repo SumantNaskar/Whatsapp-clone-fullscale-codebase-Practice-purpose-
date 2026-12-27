@@ -16,6 +16,9 @@ KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "127.0.0.1:29092"
 MESSAGE_EVENTS_TOPIC = "message-events"
 CHANNEL_BATCHES_TOPIC = "channel-batches"
 
+# "fake" logs notifications instead of sending them
+PUSH_PROVIDER = os.getenv("PUSH_PROVIDER", "real")
+
 MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "localhost:9000")
 MINIO_PUBLIC_ENDPOINT = os.getenv("MINIO_PUBLIC_ENDPOINT", "localhost:9000")
 MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")

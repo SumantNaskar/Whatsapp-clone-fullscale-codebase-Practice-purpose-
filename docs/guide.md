@@ -292,8 +292,8 @@ Batches also make failure cheap: a crashed worker repeats at most 1,000 deliveri
 may post", the outbox, history and duplicate checks all work as they did. Subscribers live in their
 own table, because the chat code loads all members of a chat at once.
 
-Channel posts don't send push notifications, and subscribers' read receipts are refused: one
-`status` field can't describe 50,000 readers.
+Subscribers who are offline get a push notification from the same jobs. Their read receipts are refused:
+telling the owner about 50,000 readers one by one would cost more than the post itself.
 
 **See it run:** `tests/test_channels.py`. Results for 50,000 are in the
 [README](../README.md#one-post-to-50000-subscribers).

@@ -1,0 +1,114 @@
+"""Tries every feature on the running system, through the same doors a real app would use.
+
+The tests in tests/ replace the servers with fakes, so they can't show that the real ones agree.
+Start everything with "docker compose up -d --build --wait", then run:
+    python -m scripts.check_features              every feature
+    python -m scripts.check_features push         only those whose name contains "push"
+"""
+import asyncio
+import sys
+import uuid
+import httpx
+
+from scripts.live import FRONT_DOOR, GATEWAYS, Client, compose, wait_until
+
+CHECKS = []
+results = []
+
+def feature(function):
+    CHECKS.append(function)
+    return function
+
+def check(what:str, passed):
+    results.append(bool(passed))
+    print(f"  {'PASS' if passed else 'FAIL'}  {what}")
+
+class Person(Client):
+    """A user with an app: REST calls through nginx, a socket on one gateway, and every envelope kept."""
+
+    def __init__(self, user:dict, gateway:str):
+        super().__init__(user, gateway)
+        self.id = user["user_id"]
+        self.name = user["username"]
+        self.envelopes = []
+
+    def on_envelope(self, envelope:dict):
+        self.envelopes.append(envelope)
+        super().on_envelope(envelope)
+
+    async def api(self, method:str, path:str, body:dict=None, expect:int=None, **options):
+        async with httpx.AsyncClient(base_url=FRONT_DOOR, timeout=30) as http:
+            response = await http.request(method, path, json=body, headers={
+                "Authorization": "Bearer "+self.user["access_token"]}, **options)
+        if expect is None:
+            response.raise_for_status()
+        elif response.status_code != expect:
+            raise RuntimeError(f"{method} {path} gave {response.status_code}, not {expect}: {response.text}")
+        return response.json()
+
+    async def got(self, kind:str, seconds:float=15, **fields):
+        """Wait for an envelope of this type with these fields. Returns None if it never comes."""
+        def find():
+            return next((e for e in self.envelopes if e["type"] == kind
+                         and all(e.get(k) == v for k, v in fields.items())), None)
+        await wait_until(find, seconds)
+        return find()
+
+    async def say(self, chat_id:int, text:str):
+        """Send a message and return its ACK."""
+        await self.send(chat_id, text)
+        return await self.got("ACK", client_msg_id=text)
+
+async def new_people(*names:str):
+    """Register people, on alternating gateways. They aren't connected until used with "async with"."""
+    people = []
+    async with httpx.AsyncClient(base_url=FRONT_DOOR, timeout=30) as http:
+        for n, name in enumerate(names):
+            response = await http.post("/auth/register", json={
+                "username": f"{name}-{uuid.uuid4().hex[:10]}", "password": "check-password"})
+            response.raise_for_status()
+            people.append(Person(response.json(), GATEWAYS[n % 2]))
+    return people
+
+async def new_chat(owner:Person, *others:Person, title:str=None):
+    body = {"member_usernames": [p.name for p in others], "is_group": title is not None, "title": title}
+    return (await owner.api("POST", "/chats", body))["id"]
+
+def unique(text:str):
+    return f"{text} {uuid.uuid4().hex[:6]}"
+
+# ---------------------------------------------------------------------------------------------------
+
+@feature
+async def push_notifications():
+    owner, online, offline = await new_people("owner", "online", "offline")
+    title = unique("News")
+    channel = (await owner.api("POST", "/channels", {"title": title}))["id"]
+    tokens = {}
+    for reader in (online, offline):
+        await reader.api("PUT", f"/channels/{channel}/subscription")
+        tokens[reader] = uuid.uuid4().hex
+        await reader.api("POST", "/device/push-token",
+                         {"device_id": "demo", "platform": "android", "push_token": tokens[reader]})
+    async with owner, online:
+        await owner.say(channel, unique("post"))
+        check("a connected subscriber gets the post", await online.got("MESSAGE", chat_id=channel))
+        def log():
+            return compose("logs", "offline-push", "--since", "2m")
+        check("an offline one gets a push", await wait_until(lambda: tokens[offline][-6:] in log(), 20))
+        line = next(line for line in log().splitlines() if tokens[offline][-6:] in line)
+        check(f"which would have been: {line.split('PUSH (fake) ')[1]}", title in line)
+        check("the connected one gets no push", tokens[online][-6:] not in log())
+
+# ---------------------------------------------------------------------------------------------------
+
+async def main(wanted:list):
+    for function in CHECKS:
+        if not wanted or any(word in function.__name__ for word in wanted):
+            print("\n"+function.__name__.replace("_", " ").capitalize())
+            await function()
+    print(f"\n{sum(results)} of {len(results)} passed")
+
+if __name__ == "__main__":
+    asyncio.run(main(sys.argv[1:]))
+    sys.exit(0 if results and all(results) else 1)

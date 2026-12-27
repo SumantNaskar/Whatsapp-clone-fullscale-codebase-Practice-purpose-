@@ -151,23 +151,28 @@ class ConnectionManager:
 
         return any_delivered
 
-    async def send_to_many(self, user_ids:list, envelope:dict):
-        """Send one envelope to many users in three trips to Redis, instead of several per user."""
+    async def _find_devices(self, user_ids:list):
+        """Every connected device of these users, as (user_id, device_id, gateway), in two trips to Redis."""
         if not user_ids:
-            return
+            return []
         async with redis_client.pipeline(transaction=False) as pipe:
             for user_id in user_ids:
                 pipe.smembers("devices:"+str(user_id))
             devices = await pipe.execute()
-        targets = [(user_id, device_id) for user_id, ids in zip(user_ids, devices) for device_id in ids]
-        if not targets:
-            return
-        gateways = await redis_client.mget([_registry_key(*target) for target in targets])
+        known = [(user_id, device_id) for user_id, ids in zip(user_ids, devices) for device_id in ids]
+        if not known:
+            return []
+        gateways = await redis_client.mget([_registry_key(*device) for device in known])
+        return [(*device, gateway) for device, gateway in zip(known, gateways) if gateway is not None]
 
+    async def online_among(self, user_ids:list):
+        return {user_id for user_id, _, _ in await self._find_devices(user_ids)}
+
+    async def send_to_many(self, user_ids:list, envelope:dict):
+        """Send one envelope to many users in three trips to Redis, instead of several per user."""
         by_gateway = {}
-        for target, gateway in zip(targets, gateways):
-            if gateway is not None:
-                by_gateway.setdefault(gateway, []).append(target)
+        for user_id, device_id, gateway in await self._find_devices(user_ids):
+            by_gateway.setdefault(gateway, []).append((user_id, device_id))
         async with redis_client.pipeline(transaction=False) as pipe:
             for gateway, connected in by_gateway.items():
                 pipe.publish("gateway-bulk:"+gateway, json.dumps({"targets": connected, "envelope": envelope}))

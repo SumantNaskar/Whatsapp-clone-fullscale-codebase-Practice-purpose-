@@ -1,3 +1,4 @@
+import json
 import os
 from abc import ABC, abstractmethod
 
@@ -52,6 +53,12 @@ class APNsProvider(PushProvider):
         if not response.is_successful:
             raise RuntimeError("APNs rejected the notification: "+str(response.description))
     
+class FakeProvider(PushProvider):
+    """Logs what would have been sent. For running the system without Apple or Google accounts."""
+    def send(self, device_token:str, title:str, body:str, data:dict):
+        # A push token lets anyone who has it notify that phone, so even a fake one isn't logged whole
+        print("PUSH (fake) "+json.dumps({"to": "..."+device_token[-6:], "title": title, "body": body, "data": data}))
+
 class Providers:
     _registry = {"ios": APNsProvider,
                  "android": FCMProvider}
@@ -78,3 +85,7 @@ class Providers:
     
 def get_provider(platform:str):
     return Providers.get_platform(platform)
+
+def use_fake_providers():
+    for platform in ("ios", "android"):
+        Providers.register_new_provider(platform, FakeProvider)

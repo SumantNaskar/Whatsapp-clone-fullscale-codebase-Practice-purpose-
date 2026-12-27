@@ -1,0 +1,25 @@
+# Features
+
+What the app does, in the order it was built. Each feature is one commit, teaches one main concept, and
+has a chapter in [docs/core-features.md](docs/core-features.md). Every ticked feature has tests in
+`tests/` and a check that runs on the real servers: `python -m scripts.check_features`.
+
+## Finish what was half-built
+- [x] **1. Push notifications**, also for channel posts. *Independent consumer groups*
+- [ ] **2. Photo upload in Docker.** *Delegated access with signed URLs*
+
+## Everyday gaps
+- [ ] **3. User profiles:** display name, photo, and a preset or custom status. *Making illegal states unrepresentable*
+- [ ] **4. Group admin:** add, remove, leave, rename, and admin roles. *Invariants under concurrency*
+- [ ] **5. History paging and catch-up** after being offline. *Cursors and the log*
+
+## Messages
+- [ ] **6. Edit and delete for everyone.** *Tombstones and state transfer*
+- [ ] **7. Replies and reactions.** *Uniqueness by key design*
+- [ ] **8. Per-member read receipts.** *Watermarks that merge*
+
+## Safety
+- [ ] **9. Blocking a user.** *Checking at the time of effect*
+- [ ] **10. Rate limiting.** *Token buckets and atomic scripts*
+- [ ] **11. Logout, refresh tokens and revocation.** *Stateless versus stateful trust*
+- [ ] **12. WebSocket token out of the URL.** *Keeping secrets out of logs*
