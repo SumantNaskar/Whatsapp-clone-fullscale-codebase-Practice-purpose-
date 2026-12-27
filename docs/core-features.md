@@ -391,3 +391,81 @@ each exactly once.
 tables as views of logs.
 
 ---
+
+## 6. Edit and delete: removing something from everywhere
+
+**Problem.** Deleting a row is easy. Deleting a *message* means that every copy stops showing it, on devices
+that may be offline, in a system where events are repeated and sometimes reordered. If the row is simply
+removed, then:
+
+- a device that was away has the message, asks what changed, and there's nothing left to tell it;
+- the relay crashes and repeats its insert, and the message is back.
+
+Absence carries no information. "It was deleted" and "I never heard of it" look the same.
+
+**Definitions.** A *tombstone* is a record that says something was deleted. Two ways to send a change:
+*operation transfer* sends what happened ("replace the text by X"), and *state transfer* sends the result
+("the message now looks like this"). Operations must arrive in order and exactly once. States only need the
+newest one to arrive.
+
+**Design.** Editing and deleting follow the same path as sending, through the outbox (`handle_change` in
+`app/websocket.py`, then `store` in `app/outbox.py`):
+
+| | What the relay writes to Cassandra |
+|---|---|
+| `EDIT` | New `content`, and `edited_at` |
+| `DELETE` | `content` becomes null, and `deleted_at` is set. The row stays, as the tombstone |
+
+Every member's devices then get `MESSAGE_UPDATED` with **the whole message as it is now**. That includes the
+sender's own other devices. A device that was away finds the event in the chat's log, and also gets the
+present state.
+
+**Why it holds.** Claim: *once every event has been processed, all devices show the same content*.
+
+1. *One order.* The relay handles a chat's events in outbox order. Deleting is final: `store` skips an edit if
+   the message is already deleted, so even an edit accepted in the same instant can't bring it back.
+2. *Repeats are harmless.* A repeated event writes the same values with the same write timestamp, so Cassandra
+   ends in the same state. The repeated *insert* is stamped with the time of sending, so it loses to any change.
+3. *Devices converge.* Each device receives states, read after the change was stored. The last one it receives
+   is at least as new as the last change. It needn't have seen the earlier ones.
+
+**A trap in point 2: clocks.** Cassandra keeps, for each column, the value with the newest write timestamp. Those
+timestamps come from *our* gateways. Suppose Alice sends through a gateway whose clock is one second fast and
+edits through another. The edit is then stamped *earlier* than the message, loses, and disappears without an
+error. `_change_message` therefore stamps a change no earlier than just after the message it changes. This
+restores what we know to be true, that sending happened before editing, whatever the clocks say. It is the
+central idea of Lamport's paper in one line of code.
+
+**Reading your own writes.** After her ACK, Alice may edit within milliseconds, before the relay has stored the
+message in Cassandra. Looking only there would answer "no such message" about something she just sent. So
+`find_message` also looks in the outbox. The guarantee that you always see your own earlier writes has a name:
+*read your writes*.
+
+**Every copy.** Where does the text of a message live? In Cassandra, but also in the outbox, which keeps published
+rows for a week. The relay erases it there in the same transaction that records the deletion. Kafka events and the
+chat's log hold only ids, precisely so that there is nothing to erase in them. This is a benefit of storing
+*references* instead of copies.
+
+**Two kinds of tombstone.** Cassandra uses the word too. Setting a column to null writes an internal marker that
+hides the old value until compaction removes both, normally after ten days. So the text can remain on *disk* for a
+while. And nothing can force a phone, or someone with a screenshot, to forget.
+
+**Cost.** A deleted message still takes up a row. Sending states is more bytes than sending differences, which is
+irrelevant for a chat message but wouldn't be for a large document.
+
+**Evidence.** `tests/test_changes.py`. `test_nothing_keeps_a_copy_of_deleted_content` searches every fake store for
+the text. On the real servers, Carol is offline during an edit and a deletion, and never sees the edited text.
+
+**Exercises.**
+1. Alice edits on her phone and her tablet at the same moment. Which edit wins, and do all devices agree?
+2. Remove the `max(...)` in `_change_message`. Which test fails? How large must the clock difference be for a real
+   user to notice?
+3. Group admins should be able to delete other people's messages. Which checks change, and what should the tombstone
+   record?
+4. Two people edit one shared *note* instead of a message. Why is last-write-wins no longer good enough?
+
+**Further reading.** Lamport (1978), as above. Terry et al., *Session Guarantees for Weakly Consistent Replicated Data*
+(1994), which defines "read your writes". Shapiro et al., *Conflict-free Replicated Data Types* (2011), on state-based
+and operation-based replication.
+
+---

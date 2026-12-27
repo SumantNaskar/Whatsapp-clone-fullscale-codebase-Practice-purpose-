@@ -6,7 +6,7 @@ from app.models import Channel, ChatMember
 from app.cassandra_db import get_message
 from app.channel_fanout import split_post
 from app.connection_manager import manager
-from app.events import envelope
+from app.events import envelope, subject
 from app.kafka_consumer import run_consumer
 
 def run():
@@ -18,24 +18,27 @@ def get_member_ids(db:Session, chat_id:int):
 
 async def handle_event(event:dict):
     chat_id = event["chat_id"]
+    sender_id = event["sender_id"]
 
     with SessionLocal() as db:
-        member_ids = get_member_ids(db, chat_id)
+        recipients = get_member_ids(db, chat_id)
+        # A channel's only member is its owner, so ordinary chats never pay for this lookup.
+        # Delivering here would hold up every chat behind a big channel; splitting takes milliseconds.
+        if recipients == {sender_id} and db.get(Channel, chat_id):
+            split_post(db, event)
 
-        if event["kind"] == "GROUP":
-            # Someone who was just removed is no longer a member, but needs to know
-            recipients = member_ids | {event["payload"].get("user_id", event["sender_id"])}
-            message_row = None
-        else:
-            recipients = member_ids - {event["sender_id"]}
-            # A channel's only member is its owner, so ordinary chats never pay for this lookup.
-            # Delivering here would hold up every chat behind a big channel; splitting takes milliseconds.
-            if not recipients and db.get(Channel, chat_id):
-                split_post(db, event)
-                return
-            message_row = get_message(chat_id, event["message_id"], event["sent_at"])
-            if message_row is None:
-                return
+    if event["kind"] == "MESSAGE":
+        recipients.discard(sender_id)  # Their own device already shows it
+    elif event["kind"] == "GROUP" and "user_id" in event["payload"]:
+        # Someone who was just removed is no longer a member, but needs to know
+        recipients.add(event["payload"]["user_id"])
+
+    message_row = None
+    if subject(event):
+        sent_at, message_id = subject(event)
+        message_row = get_message(chat_id, message_id, sent_at)
+        if message_row is None:
+            return
 
     for user_id in recipients:
         await manager.send_to_user(user_id, envelope(event, message_row))

@@ -46,6 +46,8 @@ async def handle_event(event:dict):
 
 async def handle_batch(batch:dict):
     """One range of a channel's subscribers, the same job the live channel worker gets."""
+    if batch["kind"] != "MESSAGE":
+        return
     chat_id = batch["chat_id"]
     with SessionLocal() as db:
         await notify_offline(db, subscribers_in(db, batch), db.get(Chat, chat_id).title,

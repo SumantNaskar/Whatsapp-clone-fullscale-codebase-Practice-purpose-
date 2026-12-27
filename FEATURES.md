@@ -14,7 +14,7 @@ has a chapter in [docs/core-features.md](docs/core-features.md). Every ticked fe
 - [x] **5. History paging and catch-up** after being offline. *Cursors and the log*
 
 ## Messages
-- [ ] **6. Edit and delete for everyone.** *Tombstones and state transfer*
+- [x] **6. Edit and delete for everyone.** *Tombstones and state transfer*
 - [ ] **7. Replies and reactions.** *Uniqueness by key design*
 - [ ] **8. Per-member read receipts.** *Watermarks that merge*
 

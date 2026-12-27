@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.cassandra_db import LOG_RETENTION, get_messages, read_log
 from app.connection_manager import manager
 from app.database import SessionLocal
-from app.events import envelope
+from app.events import envelope, subject
 from app.models import ChannelSubscriber, ChatMember
 
 PAGE_SIZE = 200
@@ -43,14 +43,16 @@ def _load_chats(user_id:int):
 def _load_page(chat_id:int, start:datetime, after_id):
     """One page of envelopes, and the position to continue from, or None at the end."""
     log = read_log(chat_id, start, after_id, PAGE_SIZE)
-    about = {(e.sent_at, e.event_id) for e in log if e.kind == "MESSAGE"}
-    rows = {row.message_id: row for row in get_messages(chat_id, sorted(about))}
+    events = [{"kind": e.kind, "chat_id": chat_id, "message_id": e.event_id, "sender_id": e.sender_id,
+               "sent_at": e.sent_at, "payload": json.loads(e.payload)} for e in log]
+    keys = {subject(event) for event in events} - {None}
+    rows = {row.message_id: row for row in get_messages(chat_id, list(keys))}
+
     envelopes = []
-    for e in log:
-        event = {"kind": e.kind, "chat_id": chat_id, "message_id": e.event_id, "sender_id": e.sender_id,
-                 "sent_at": e.sent_at, "payload": json.loads(e.payload)}
-        row = rows.get(e.event_id)
-        if row is not None or e.kind == "GROUP":
+    for event in events:
+        key = subject(event)
+        row = rows.get(key[1]) if key else None
+        if row is not None or key is None:
             envelopes.append(envelope(event, row))
     end = (log[-1].sent_at, log[-1].event_id) if len(log) == PAGE_SIZE else None
     return envelopes, end

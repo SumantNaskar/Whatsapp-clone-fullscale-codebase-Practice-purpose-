@@ -61,12 +61,13 @@ class Client:
         self.user = user
         self.base_url = base_url
         self.socket = None
+        self.device_id = "demo"
         self.acked = {}      # client_msg_id -> time of the ACK
         self.received = {}   # content -> time it first arrived
         self.copies = 0      # how many messages arrived, repeats included
 
     async def __aenter__(self):
-        self.socket = await connect(socket_url(self.base_url, self.user), open_timeout=30, ping_interval=None)
+        self.socket = await connect(socket_url(self.base_url, self.user, self.device_id), open_timeout=30, ping_interval=None)
         self.tasks = [asyncio.create_task(self._read()), asyncio.create_task(self._ping())]
         return self
 

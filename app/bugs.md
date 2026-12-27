@@ -63,3 +63,5 @@
 [x] outbox.py: Postgres kept microseconds and Cassandra milliseconds, so one message had two different times. One representation everywhere.
 [x] websocket.py: a device that was offline during a group change never learned of it, because the history only holds messages. Now a log of everything that happens in a chat. Logs and views.
 [x] models.py: listing your chats read the whole membership table. Now an index on user_id. Indexes follow queries.
+[x] cassandra_db.py: every message stored a null media_url, and Cassandra keeps a tombstone for each null. Now empty columns are left out. Writing nothing versus writing null.
+[x] websocket.py: an error didn't say which message it was about, so a client that had sent several couldn't tell. Correlating replies with requests.

@@ -107,6 +107,7 @@ class OutboxEvent(Base):
     kind = Column(String(20), nullable=False, default="MESSAGE", server_default="MESSAGE")
     content = Column(Text, nullable=False, default="")
     payload = Column(JSON, nullable=True)
+    target_id = Column(Uuid, nullable=True, index=True)  # The message that an edit or deletion is about
     sent_at = Column(DateTime(timezone=True), nullable=False)
     published_at = Column(DateTime(timezone=True), nullable=True)
 

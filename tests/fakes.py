@@ -12,6 +12,9 @@ TABLES = {
     "chat_log": (("chat_id", "sent_at", "event_id"), False),
 }
 
+# Columns that may be missing from a row. Cassandra returns null for them
+OPTIONAL = ("edited_at", "deleted_at")
+
 def _stored(value):
     """What Cassandra keeps: times have milliseconds, and come back in UTC but without saying so."""
     if isinstance(value, tuple):
@@ -77,7 +80,7 @@ class FakeCassandra:
         return rows[:next(params)] if cql.endswith("LIMIT %s") else rows
 
     def _checked(self, column, value):
-        if column in TYPES:
+        if column in TYPES and value is not None:
             assert isinstance(value, TYPES[column]), f"{column} got a {type(value).__name__}"
         return value
 
@@ -89,4 +92,4 @@ class FakeCassandra:
                 row[column] = (value, written_at)
 
     def _row(self, row):
-        return SimpleNamespace(**{column: value for column, (value, _) in row.items()})
+        return SimpleNamespace(**{**dict.fromkeys(OPTIONAL), **{column: value for column, (value, _) in row.items()}})

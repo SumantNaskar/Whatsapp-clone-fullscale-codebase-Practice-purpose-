@@ -13,8 +13,9 @@ from app.models import ChatMember
 from app.auth import get_current_user_ws_token
 from app.connection_manager import manager
 from app.cassandra_db import update_message_status, get_message
-from app.outbox import enqueue_message
-from app.schemas import ClientEnvelope, MessageIn, PingIn, ReceiptIn, SyncIn, TypingIn
+from app.events import utc_iso
+from app.outbox import enqueue, enqueue_message, find_waiting_message
+from app.schemas import ClientEnvelope, DeleteIn, EditIn, MessageIn, PingIn, ReceiptIn, SyncIn, TypingIn
 from app.sync import catch_up
 
 router = APIRouter()
@@ -30,6 +31,21 @@ def get_member_ids(chat_id:int):
 def save_message(user_id:int, envelope:MessageIn):
     with SessionLocal() as db:
         return enqueue_message(db, envelope.chat_id, user_id, envelope.content, envelope.client_msg_id)
+
+def find_message(envelope):
+    """Look in Cassandra, then in the outbox: someone who edits a message right after sending it must find it."""
+    message = get_message(envelope.chat_id, envelope.msg_id, envelope.sent_at)
+    if message is None:
+        with SessionLocal() as db:
+            message = find_waiting_message(db, envelope.chat_id, envelope.msg_id)
+    return message
+
+def save_change(user_id:int, envelope, message):
+    # The stored sent_at, not the client's: it's part of the key, so it has to be exact
+    payload = {"msg_id": str(message.message_id), "msg_sent_at": utc_iso(message.sent_at)}
+    with SessionLocal() as db:
+        return enqueue(db, envelope.chat_id, user_id, envelope.type, payload,
+                       content=getattr(envelope, "content", ""), client_msg_id=envelope.client_msg_id)
 
 @router.websocket("/ws")
 async def websocket_endpoint(websocket:WebSocket, token:str=Query(...), device_id:str=Query(..., max_length=64)):
@@ -55,8 +71,10 @@ async def websocket_endpoint(websocket:WebSocket, token:str=Query(...), device_i
         # Runs on errors too, so a crashed connection doesn't leave the user online
         await manager.disconnect(user_id, device_id, websocket)
 
-async def send_error(websocket:WebSocket, detail:str):
-    await websocket.send_json({"type": "ERROR", "detail": detail})
+async def send_error(websocket:WebSocket, detail:str, envelope=None):
+    # client_msg_id tells the client which of its messages was refused
+    client_msg_id = getattr(envelope, "client_msg_id", None)
+    await websocket.send_json({"type": "ERROR", "detail": detail, **({"client_msg_id": client_msg_id} if client_msg_id else {})})
 
 async def handle_envelope(user_id:int, device_id:str, websocket:WebSocket, envelope):
     if isinstance(envelope, PingIn):
@@ -71,11 +89,13 @@ async def handle_envelope(user_id:int, device_id:str, websocket:WebSocket, envel
     # Being logged in isn't enough: every other envelope acts on a chat, so check membership
     member_ids = await asyncio.to_thread(get_member_ids, envelope.chat_id)
     if user_id not in member_ids:
-        await send_error(websocket, "Not a member of this chat")
+        await send_error(websocket, "Not a member of this chat", envelope)
         return
 
     if isinstance(envelope, MessageIn):
         await handle_new_message(user_id, websocket, envelope)
+    elif isinstance(envelope, (EditIn, DeleteIn)):
+        await handle_change(user_id, websocket, envelope)
     elif isinstance(envelope, ReceiptIn):
         await handle_receipt(user_id, envelope)
     elif isinstance(envelope, TypingIn):
@@ -83,8 +103,22 @@ async def handle_envelope(user_id:int, device_id:str, websocket:WebSocket, envel
 
 async def handle_new_message(user_id:int, websocket:WebSocket, envelope:MessageIn):
     result = await asyncio.to_thread(save_message, user_id, envelope)
+    await acknowledge(websocket, envelope, result)
 
-    # Only acknowledged once it's committed. No ACK means the client should send it again
+async def handle_change(user_id:int, websocket:WebSocket, envelope):
+    """Edit or delete. The relay makes the change, after everything that was accepted before it."""
+    message = await asyncio.to_thread(find_message, envelope)
+    if message is None or message.sender_id != user_id:
+        await send_error(websocket, "You can only change your own messages", envelope)
+        return
+    if getattr(message, "deleted_at", None):
+        await send_error(websocket, "This message was deleted", envelope)
+        return
+    result = await asyncio.to_thread(save_change, user_id, envelope, message)
+    await acknowledge(websocket, envelope, result)
+
+async def acknowledge(websocket:WebSocket, envelope, result:dict):
+    # Only sent once it's committed. No ACK means the client should send it again
     await websocket.send_json({
         "type": "ACK",
         "client_msg_id": envelope.client_msg_id,

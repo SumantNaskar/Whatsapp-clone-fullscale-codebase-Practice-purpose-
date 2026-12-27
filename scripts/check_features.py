@@ -11,7 +11,7 @@ import sys
 import uuid
 import httpx
 
-from scripts.live import FRONT_DOOR, GATEWAYS, Client, compose, wait_until
+from scripts.live import FRONT_DOOR, GATEWAYS, Client, compose, sql, wait_until
 
 CHECKS = []
 results = []
@@ -83,6 +83,15 @@ class Person(Client):
         """Send a message and return its ACK."""
         await self.send(chat_id, text)
         return await self.got("ACK", client_msg_id=text)
+
+    async def do(self, kind:str, chat_id:int, message:dict, **fields):
+        """Do something to an earlier message, named by its ACK or envelope. Returns the ACK or ERROR."""
+        ours = uuid.uuid4().hex
+        await self.socket.send(json.dumps({
+            "type": kind, "chat_id": chat_id, "client_msg_id": ours, "sent_at": message["sent_at"],
+            "msg_id": message.get("msg_id") or message["message_id"], **fields}))
+        await wait_until(lambda: any(e.get("client_msg_id") == ours for e in self.envelopes), 15)
+        return next(e for e in self.envelopes if e.get("client_msg_id") == ours)
 
 async def new_people(*names:str):
     """Register people, on alternating gateways. They aren't connected until used with "async with"."""
@@ -221,6 +230,35 @@ async def history_paging_and_catch_up():
         seen = [m["content"] for m in page] + seen
         cursor = {"before": page[0]["sent_at"], "before_id": page[0]["message_id"]}
     check("paging back finds every message once, in order", seen == [first, *missed])
+
+@feature
+async def edit_and_delete():
+    alice, bob, carol = await new_people("alice", "bob", "carol")
+    group = await new_chat(alice, bob, carol, title="Plans")
+    phone2 = Person(alice.user, GATEWAYS[1])
+    phone2.device_id = "tablet"
+    async with alice, bob, phone2:
+        async with carol:
+            sent = await alice.say(group, unique("meet at five"))
+            await carol.got("MESSAGE", message_id=sent["msg_id"])
+        quick = await alice.say(group, unique("typo"))
+        check("a message can be edited the moment it is sent",
+              (await alice.do("EDIT", group, quick, content="fixed"))["type"] == "ACK")
+        await alice.do("EDIT", group, sent, content="meet at six")
+        check("Bob sees the edit", await bob.got("MESSAGE_UPDATED", message_id=sent["msg_id"], content="meet at six"))
+        check("Bob can't edit it", (await bob.do("EDIT", group, sent, content="x"))["type"] == "ERROR")
+        await alice.do("DELETE", group, sent)
+        for person, name in ((bob, "Bob's device"), (alice, "Alice's phone"), (phone2, "Alice's tablet")):
+            check(f"{name} is told about the deletion",
+                  await person.got("MESSAGE_UPDATED", message_id=sent["msg_id"], deleted=True, content=None))
+        async with carol:
+            missed = [e for e in await carol.sync() if e.get("message_id") == sent["msg_id"]]
+            check("Carol, who was away, never sees the edited text", missed and all(e["deleted"] for e in missed))
+        rows = sql(f"SELECT count(*) FROM outbox_events WHERE chat_id={group} AND content LIKE 'meet%'")
+        history = {m["message_id"]: m for m in await bob.api("GET", f"/chats/{group}/messages")}
+        check("no copy of the text is left in Postgres or the history",
+              rows == [["0"]] and history[sent["msg_id"]]["content"] is None)
+        check("and the quick edit was kept", history[quick["msg_id"]]["content"] == "fixed")
 
 # ---------------------------------------------------------------------------------------------------
 

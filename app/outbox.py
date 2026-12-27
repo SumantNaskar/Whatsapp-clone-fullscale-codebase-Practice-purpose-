@@ -14,11 +14,13 @@ Run it with: python -m app.outbox
 import time
 from datetime import datetime, timedelta, timezone
 from cassandra.util import uuid_from_time
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.cassandra_db import append_to_log, insert_message
+from app.cassandra_db import append_to_log, delete_message, edit_message, get_message, insert_message
 from app.database import SessionLocal
+from app.events import about
 from app.kafka_producer import publish_messages
 from app.models import OutboxEvent
 
@@ -45,7 +47,7 @@ def add_event(db:Session, chat_id:int, sender_id:int, kind:str, payload:dict=Non
     # Unlike uuid.uuid1(), this doesn't put the server's MAC address in the id.
     event = OutboxEvent(
         message_id=uuid_from_time(now), chat_id=chat_id, sender_id=sender_id, kind=kind,
-        payload=payload, content=content, client_msg_id=client_msg_id, sent_at=sent_at
+        payload=payload, target_id=about(payload)[1] if payload and "msg_id" in payload else None, content=content, client_msg_id=client_msg_id, sent_at=sent_at
     )
     db.add(event)
     return event
@@ -72,7 +74,29 @@ def store(event:OutboxEvent):
     """Write what this event changes to Cassandra. The relay may repeat this after a crash."""
     if event.kind == "MESSAGE":
         insert_message(event.chat_id, event.sender_id, event.content, event.message_id, event.sent_at)
+    elif event.kind in ("EDIT", "DELETE"):
+        sent_at, message_id = about(event.payload)
+        message = get_message(event.chat_id, message_id, sent_at)
+        # Deleting is final. An edit that was accepted a moment before the deletion can still arrive after it
+        if message is not None and message.deleted_at is None:
+            if event.kind == "EDIT":
+                edit_message(event.chat_id, message_id, sent_at, event.content, event.sent_at)
+            else:
+                delete_message(event.chat_id, message_id, sent_at, event.sent_at)
     append_to_log(event.chat_id, event.sent_at, event.message_id, event.sender_id, event.kind, event.payload)
+
+def forget_content(db:Session, event:OutboxEvent):
+    """Published rows stay here for a week, so a deleted message has to be erased from them as well."""
+    _, message_id = about(event.payload)
+    db.query(OutboxEvent).filter(
+        or_(OutboxEvent.message_id == message_id, OutboxEvent.target_id == message_id)
+    ).update({"content": ""}, synchronize_session=False)
+
+def find_waiting_message(db:Session, chat_id:int, message_id):
+    """A message the relay may not have stored in Cassandra yet."""
+    return db.query(OutboxEvent).filter(
+        OutboxEvent.message_id == message_id, OutboxEvent.chat_id == chat_id, OutboxEvent.kind == "MESSAGE"
+    ).first()
 
 def relay_batch(db:Session):
     """Publish the oldest waiting messages. Returns how many were waiting and how many were sent."""
@@ -92,6 +116,8 @@ def relay_batch(db:Session):
     # History first: consumers read the message from Cassandra when the Kafka event arrives
     for event in events:
         store(event)
+        if event.kind == "DELETE":
+            forget_content(db, event)
 
     delivered = publish_messages(events)
     for event in events:

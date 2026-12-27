@@ -89,6 +89,20 @@ class MessageIn(BaseModel):
     # Chosen by the client and reused when it retries, so a retry isn't stored twice
     client_msg_id: Optional[str] = Field(default=None, max_length=64)
 
+class AboutMessage(BaseModel):
+    """Names an earlier message. Cassandra needs all three parts to find it."""
+    chat_id: int
+    msg_id: UUID
+    sent_at: datetime
+    client_msg_id: Optional[str] = Field(default=None, max_length=64)
+
+class EditIn(AboutMessage):
+    type: Literal["EDIT"]
+    content: str = Field(min_length=1, max_length=4096)
+
+class DeleteIn(AboutMessage):
+    type: Literal["DELETE"]
+
 class ReceiptIn(BaseModel):
     type: Literal["RECEIPT"]
     chat_id: int
@@ -101,5 +115,5 @@ class TypingIn(BaseModel):
     chat_id: int
 
 ClientEnvelope = TypeAdapter(
-    Annotated[Union[PingIn, SyncIn, MessageIn, ReceiptIn, TypingIn], Field(discriminator="type")]
+    Annotated[Union[PingIn, SyncIn, MessageIn, EditIn, DeleteIn, ReceiptIn, TypingIn], Field(discriminator="type")]
 )

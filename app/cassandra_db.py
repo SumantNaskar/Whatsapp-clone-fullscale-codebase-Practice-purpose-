@@ -4,7 +4,7 @@ messages   what a chat looks like now, newest first, for scrolling back
 chat_log   what happened in it, oldest first, for devices that were away. Only points at the messages"""
 import json
 import time
-from datetime import timedelta
+from datetime import timedelta, timezone
 from cassandra.cluster import Cluster, NoHostAvailable
 from app.config import CASSANDRA_HOSTS
 
@@ -32,6 +32,9 @@ SCHEMA = [
            payload       text,
            PRIMARY KEY   ((chat_id), sent_at, event_id)
        ) WITH default_time_to_live = {int(LOG_RETENTION.total_seconds())}""",
+    # CREATE ... IF NOT EXISTS leaves an existing table as it is, so later columns are added one by one
+    "ALTER TABLE messages ADD IF NOT EXISTS edited_at timestamp",
+    "ALTER TABLE messages ADD IF NOT EXISTS deleted_at timestamp",
 ]
 
 _session = None
@@ -62,27 +65,38 @@ def get_cassandra_session():
     
     raise RuntimeError ("Failed to connect after multiple attempts")
 
-def insert_message(chat_id, sender_id, content, message_id, sent_at, message_type="text", media_url=None):
-    session = get_cassandra_session()
-    # Cassandra keeps the write with the newest timestamp. Using sent_at means that when the
-    # outbox relay repeats this insert, it can't overwrite a later READ status with SENT.
-    write_timestamp = int(sent_at.timestamp() * 1_000_000)
+def _write_time(moment):
+    """A moment as Cassandra's write timestamp. For each column, the newest write timestamp wins."""
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return round(moment.timestamp() * 1000) * 1000
 
-    session.execute("""
-        INSERT INTO messages (
-                    chat_id,
-                    sent_at,
-                    message_id,
-                    sender_id,
-                    content,
-                    message_type,
-                    media_url,
-                    status
-                    )
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-        USING TIMESTAMP %s
-    """,
-        (chat_id,sent_at,message_id,sender_id,content,message_type,media_url,"SENT",write_timestamp))
+def insert_message(chat_id, sender_id, content, message_id, sent_at, message_type="text"):
+    # Written "as of" sent_at. When the outbox relay repeats this insert, it can't overwrite a later change.
+    # Columns without a value are left out: writing a null would store a tombstone in every message
+    get_cassandra_session().execute(
+        "INSERT INTO messages (chat_id, sent_at, message_id, sender_id, content, message_type, status) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s) USING TIMESTAMP %s",
+        (chat_id, sent_at, message_id, sender_id, content, message_type, "SENT", _write_time(sent_at))
+    )
+
+def _change_message(chat_id, message_id, sent_at, changed_at, **columns):
+    """Repeating a change with the same changed_at has no further effect."""
+    # Gateways' clocks differ a little, so a change can be stamped before the message it changes. It would
+    # then lose to the original and vanish without an error
+    written_at = max(_write_time(changed_at), _write_time(sent_at)+1)
+    get_cassandra_session().execute(
+        "UPDATE messages USING TIMESTAMP %s SET "+", ".join(f"{name}=%s" for name in columns)
+        +" WHERE chat_id=%s AND sent_at=%s AND message_id=%s",
+        (written_at, *columns.values(), chat_id, sent_at, message_id)
+    )
+
+def edit_message(chat_id, message_id, sent_at, content, edited_at):
+    _change_message(chat_id, message_id, sent_at, edited_at, content=content, edited_at=edited_at)
+
+def delete_message(chat_id, message_id, sent_at, deleted_at):
+    """Remove the content but keep the row, which tells everyone that something was deleted here."""
+    _change_message(chat_id, message_id, sent_at, deleted_at, content=None, deleted_at=deleted_at)
 
 def get_chat_history(chat_id, limit=50, since=None, before=None, before_id=None):
     """A page of messages, newest first: those older than before, but not older than since.

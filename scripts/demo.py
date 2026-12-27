@@ -17,8 +17,8 @@ def register(base_url:str, name:str):
     response.raise_for_status()
     return response.json()
 
-def socket_url(base_url:str, user:dict):
-    return base_url.replace("http", "ws", 1) + f"/ws?token={user['access_token']}&device_id=demo"
+def socket_url(base_url:str, user:dict, device_id:str="demo"):
+    return base_url.replace("http", "ws", 1) + f"/ws?token={user['access_token']}&device_id={device_id}"
 
 async def receive(socket, name:str):
     envelope = json.loads(await asyncio.wait_for(socket.recv(), 15))

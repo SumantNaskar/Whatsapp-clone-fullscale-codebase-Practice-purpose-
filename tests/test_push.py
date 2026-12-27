@@ -30,7 +30,7 @@ def test_channel_post_notifies_only_offline_subscribers(client, sessions, redis,
     add_tokens(sessions, {1: "alices", 2: "bobs", 3: "eves"})
     redis.sadd("devices:2", "phone")
     redis.set("conn:2:phone", "gateway-b")  # Bob is connected
-    batch = {"chat_id": chat_id, "sender_id": 1, "after": 0, "until": None}
+    batch = {"kind": "MESSAGE", "chat_id": chat_id, "sender_id": 1, "after": 0, "until": None}
     client.portal.call(offline_push_consumer.handle_batch, batch)
     assert pushed == [("eves", "News")]
 
