@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
 from app.models import Channel, ChatMember
+from app.blocking import blocks_by_viewer, for_viewer, passes
 from app.channel_fanout import split_post
 from app.connection_manager import manager
 from app.events import envelope, load_subject
@@ -25,6 +26,8 @@ async def handle_event(event:dict):
         # Delivering here would hold up every chat behind a big channel; splitting takes milliseconds.
         if recipients == {sender_id} and db.get(Channel, chat_id):
             split_post(db, event)
+        # Read now, not when the message was accepted: somebody may have been blocked in between
+        blocks = blocks_by_viewer(db, recipients)
 
     if event["kind"] == "MESSAGE":
         recipients.discard(sender_id)  # Their own device already shows it
@@ -36,7 +39,9 @@ async def handle_event(event:dict):
     if message is None and event["kind"] != "GROUP":
         return
     for user_id in recipients:
-        await manager.send_to_user(user_id, envelope(event, message))
+        blocked = blocks.get(user_id, {})
+        if passes(event, blocked):
+            await manager.send_to_user(user_id, envelope(event, for_viewer(message, blocked)))
 
 if __name__ == "__main__":
     run()

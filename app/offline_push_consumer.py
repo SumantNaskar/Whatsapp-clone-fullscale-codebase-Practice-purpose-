@@ -9,6 +9,7 @@ import asyncio
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.blocking import willing
 from app.channel_fanout import parse_batch, subscribers_in
 from app.config import CHANNEL_BATCHES_TOPIC, PUSH_PROVIDER
 from app.connection_manager import manager
@@ -42,7 +43,7 @@ async def handle_event(event:dict):
         # A channel's only member is its owner, so channel posts notify nobody here
         others = [user_id for user_id, in db.query(ChatMember.user_id).filter(
             ChatMember.chat_id == chat_id, ChatMember.user_id != event["sender_id"])]
-        await notify_offline(db, others, "New message", "You have a new message", {"chat_id": chat_id})
+        await notify_offline(db, willing(db, others, event), "New message", "You have a new message", {"chat_id": chat_id})
 
 async def handle_batch(batch:dict):
     """One range of a channel's subscribers, the same job the live channel worker gets."""
@@ -50,7 +51,7 @@ async def handle_batch(batch:dict):
         return
     chat_id = batch["chat_id"]
     with SessionLocal() as db:
-        await notify_offline(db, subscribers_in(db, batch), db.get(Chat, chat_id).title,
+        await notify_offline(db, willing(db, subscribers_in(db, batch), batch), db.get(Chat, chat_id).title,
                              "New post", {"chat_id": chat_id})
 
 if __name__ == "__main__":

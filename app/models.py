@@ -29,6 +29,13 @@ class UserProfile(Base):
         CheckConstraint("(status_kind = 'custom') = (status_text IS NOT NULL)", name="ck_status_text"),
     )
 
+class Block(Base):
+    __tablename__ = "blocks"
+
+    blocker_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    blocked_id = Column(Integer, ForeignKey("users.id"), primary_key=True, index=True)
+    created_at = Column(DateTime(timezone=True), nullable=False)
+
 class Chat(Base):
     __tablename__ = "chats"
 

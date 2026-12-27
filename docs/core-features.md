@@ -601,3 +601,76 @@ gateway and Cassandra.
 Dataflow Model* (2015), where watermarks organise stream processing.
 
 ---
+
+## 9. Blocking: check when it takes effect
+
+**Problem.** Bob presses send. The gateway checks: has Alice blocked him? No. In the next millisecond she does. Then his
+message is saved, relayed, queued and delivered. Every step was correct, and yet Alice gets a message from someone she
+has blocked.
+
+There is a second problem. A message reaches a reader in five ways: live, by push notification, by scrolling back, by
+catching up, and as an answer to "show me the original of this reply". Forget one, and blocking has a hole.
+
+**Definitions.** A *time-of-check to time-of-use* race (TOCTOU) is one where a fact is checked, then changes, and is then acted on
+as if it still held. *Enforcement at the point of effect* means checking where the consequence happens, however often it was
+checked before.
+
+**Design.** `app/blocking.py` states one rule: **you don't see what somebody says after you block them.** Written as a comparison:
+
+> event *e* by *b* is hidden from *a* if and only if *a* blocked *b* at a time *t* and *t* ≤ time(*e*)
+
+It is applied in two places:
+
+| Where | Purpose |
+|---|---|
+| The gateway, on every send | Tells the sender at once, and saves work |
+| Everywhere a message reaches a reader | Makes the guarantee |
+
+The first is a courtesy, and the second is the actual rule. If the first were removed, nobody would see anything they
+shouldn't.
+
+**Why it holds.** Claim: *Alice's app never shows Bob's words from after the block, however unluckily things interleave*. Take any
+message from after *t*. Its time and *t* are both stored facts that never change. Each of the five paths evaluates the
+same comparison on them, after reading Alice's blocks. If the path runs after the block was saved, the message is hidden. If it
+runs before, then the message was delivered before the block took effect, and nothing could have stopped it. ∎
+
+Compare this with a rule like "hide everything while Bob is blocked". The answer would depend on *when* each path looks: a message
+sent *before* the block but delivered late would be missing live, and then appear in the history. By comparing two stored
+times, the result no longer depends on delays. Chapter 5's assumption returns, though: the two times may come from two
+gateways with slightly different clocks.
+
+**Three details that are easy to miss.**
+- *Edits.* Bob could edit an old harmless message into something else. An edited message therefore counts as said at the
+  time of the edit.
+- *Deletions pass through.* If Bob takes something back, Alice's copy should go too.
+- *Holes in the history.* A hidden message is returned as `hidden`, and not left out. A page full of omitted messages would be
+  empty, and chapter 5 says that an empty page means "nothing older". Two correct features would together stop Alice from
+  scrolling.
+
+**Two people, or a group.** Between two people, neither can send. In a group, Carol still wants to hear both, so only Alice's
+view changes.
+
+**What does the answer reveal?** Both sides get the same error, and to Bob, Alice simply looks offline. He may still guess the
+truth. WhatsApp goes further and accepts his message with a single tick forever. That hides more, and it also means lying to
+the user. This is a decision about people, and no protocol makes it for you.
+
+**Least privilege.** The first version put the endpoints and the rule in one file. The fan-out worker then imported the login code
+along with the rule, and crashed, because workers aren't given the key that signs logins. The crash was the lucky outcome. Giving the
+workers the key would have "fixed" it, and every worker could then have forged a login for anyone. Code was split instead.
+
+**Cost.** One query per event in the fan-out, and one per page of history.
+
+**Evidence.** `tests/test_blocking.py`, with one test for the race and one or more for each path. The fakes missed the crash, since
+tests have the key. `python -m scripts.check_features blocking` found it, and `tests/test_workers.py` now guards it.
+
+**Exercises.**
+1. Alice blocks Bob, then unblocks him an hour later. What does her history show, and should it? Which stored fact is lost?
+2. Profiles don't check blocks, so Bob still sees Alice's photo. Fix it. Which other endpoints reveal something?
+3. A user with 100,000 blocks opens a chat. Which query gets slow, and what would you cache? What does a stale cache do to the
+   proof?
+
+**Further reading.** Saltzer and Schroeder, *The Protection of Information in Computer Systems* (1975): *complete mediation* means checking
+every access, and *least privilege* is from the same paper. Bishop and Dilger, *Checking for Race Conditions in File Accesses*
+(1996), on TOCTOU.
+
+---

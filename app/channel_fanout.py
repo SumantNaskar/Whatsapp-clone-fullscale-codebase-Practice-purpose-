@@ -16,6 +16,7 @@ import json
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.blocking import willing
 from app.config import CHANNEL_BATCHES_TOPIC
 from app.connection_manager import manager
 from app.database import SessionLocal
@@ -59,7 +60,7 @@ def subscribers_in(db:Session, batch:dict):
 async def handle_batch(batch:dict):
     chat_id = batch["chat_id"]
     with SessionLocal() as db:
-        user_ids = subscribers_in(db, batch)
+        user_ids = willing(db, subscribers_in(db, batch), batch)
 
     message = load_subject(batch)
     if message is not None:

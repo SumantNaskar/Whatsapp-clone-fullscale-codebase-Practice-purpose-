@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from typing import Literal
 
 from app.auth import get_current_user
+from app.blocking import who_blocked
 from app.database import get_db
 from app.models import Channel, Chat, ChatMember, User
 from app.outbox import add_event
@@ -64,6 +65,8 @@ def add_member(chat_id:int, payload:MemberAdd, current_user:User=Depends(get_cur
     if not user:
         raise HTTPException(status_code=404, detail="No such user")
     if not find_member(db, chat_id, user.id):
+        if who_blocked(db, current_user.id, [user.id]):
+            raise HTTPException(status_code=403, detail="You can't add this person")
         db.add(ChatMember(chat_id=chat_id, user_id=user.id))
         announce(db, chat_id, current_user, "added", user_id=user.id)
         db.commit()

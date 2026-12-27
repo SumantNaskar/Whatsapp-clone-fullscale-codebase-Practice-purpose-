@@ -32,6 +32,7 @@ def message_fields(row, reactions=()):
         "sent_at": utc_iso(row.sent_at),
         "edited_at": utc_iso(row.edited_at) if row.edited_at else None,
         "deleted": row.deleted_at is not None,
+        "hidden": False,  # app/blocking.py decides this for each reader
         # Only a pointer. A quoted copy would survive when the original is edited or deleted
         "reply_to": {"msg_id": str(row.reply_to_id), "sent_at": utc_iso(row.reply_to_sent_at)} if row.reply_to_id else None,
         "reactions": by_emoji

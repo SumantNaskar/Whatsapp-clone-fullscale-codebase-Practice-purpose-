@@ -12,6 +12,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from sqlalchemy.orm import Session
 
+from app.blocking import blocks_by_viewer, for_viewer, passes
 from app.cassandra_db import LOG_RETENTION, get_messages, read_log
 from app.connection_manager import manager
 from app.database import SessionLocal
@@ -36,9 +37,9 @@ def readable_chats(db:Session, user_id:int):
 
 def _load_chats(user_id:int):
     with SessionLocal() as db:
-        return readable_chats(db, user_id)
+        return readable_chats(db, user_id), blocks_by_viewer(db, [user_id]).get(user_id, {})
 
-def _load_page(chat_id:int, start:datetime, after_id):
+def _load_page(chat_id:int, blocks:dict, start:datetime, after_id):
     """One page of envelopes, and the position to continue from, or None at the end."""
     log = read_log(chat_id, start, after_id, PAGE_SIZE)
     events = [{"kind": e.kind, "chat_id": chat_id, "message_id": e.event_id, "sender_id": e.sender_id,
@@ -50,8 +51,8 @@ def _load_page(chat_id:int, start:datetime, after_id):
     for event in events:
         key = subject(event)
         message = messages.get(key[1]) if key else None
-        if message is not None or key is None:
-            envelopes.append(envelope(event, message))
+        if (message is not None or key is None) and passes(event, blocks):
+            envelopes.append(envelope(event, for_viewer(message, blocks)))
     end = (log[-1].sent_at, log[-1].event_id) if len(log) == PAGE_SIZE else None
     return envelopes, end
 
@@ -61,7 +62,7 @@ def _load_receipts(chat_id:int):
     return show_receipts(chat_id, members)
 
 async def catch_up(user_id:int, device_id:str, websocket, cursors:dict):
-    chats = await asyncio.to_thread(_load_chats, user_id)
+    chats, blocks = await asyncio.to_thread(_load_chats, user_id)
     oldest_kept = datetime.now(timezone.utc) - LOG_RETENTION
     reload = []
 
@@ -73,7 +74,7 @@ async def catch_up(user_id:int, device_id:str, websocket, cursors:dict):
             continue
         position = (max(utc(cursor)-OVERLAP, joined), None)
         while position:
-            envelopes, position = await asyncio.to_thread(_load_page, chat_id, *position)
+            envelopes, position = await asyncio.to_thread(_load_page, chat_id, blocks, *position)
             for item in envelopes:
                 await websocket.send_json(item)
             # This can outlast the registration, and the client's PINGs wait behind it

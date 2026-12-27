@@ -333,6 +333,33 @@ async def group_receipts():
         marks = await bob.got("RECEIPTS", chat_id=group)
         check("after a break, SYNC brings the marks", {m["user_id"] for m in marks["receipts"]} == {bob.id, carol.id})
 
+@feature
+async def blocking():
+    alice, bob, carol = await new_people("alice", "bob", "carol")
+    direct = await new_chat(alice, bob)
+    group = await new_chat(bob, alice, carol, title="Book club")
+    async with alice, bob, carol:
+        before = await bob.say(group, unique("before the block"))
+        await alice.got("MESSAGE", message_id=before["msg_id"])
+        await alice.api("PUT", f"/users/{bob.id}/block")
+        for person, name in ((bob, "Bob can't write to Alice"), (alice, "nor Alice to Bob")):
+            await person.send(direct, name)
+            check(name, await person.got("ERROR", client_msg_id=name))
+        after = await bob.say(group, unique("after the block"))
+        check("in the group, Carol still gets Bob's message", await carol.got("MESSAGE", message_id=after["msg_id"]))
+        reply = await carol.say(group, unique("hi both"))
+        await alice.got("MESSAGE", message_id=reply["msg_id"])  # later in the same chat, so Bob's would have come first
+        check("Alice doesn't", not await alice.got("MESSAGE", 0, message_id=after["msg_id"]))
+        history = {m["message_id"]: m for m in await alice.api("GET", f"/chats/{group}/messages")}
+        check("her history shows what he said before, and hides what he said after",
+              history[before["msg_id"]]["content"] and history[after["msg_id"]]["hidden"]
+              and history[after["msg_id"]]["content"] is None)
+        await bob.api("POST", "/chats", {"member_usernames": [alice.name], "is_group": True, "title": "x"}, expect=403)
+        check("he can't pull her into a new group", True)
+        check("and she looks offline to him", not (await bob.api("GET", f"/users/{alice.id}/presence"))["online"])
+        await alice.api("DELETE", f"/users/{bob.id}/block")
+        check("after unblocking, he can write again", await bob.say(direct, unique("sorry")))
+
 # ---------------------------------------------------------------------------------------------------
 
 async def main(wanted:list):

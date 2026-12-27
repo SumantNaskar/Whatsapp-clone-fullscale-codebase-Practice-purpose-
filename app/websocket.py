@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from app.database import SessionLocal
 from app.models import ChatMember
 from app.auth import get_current_user_ws_token
+from app.blocking import may_not_send, who_blocked
 from app.connection_manager import manager
 from app.cassandra_db import get_message
 from app.events import utc_iso
@@ -25,9 +26,15 @@ def authenticate(token:str):
     with SessionLocal() as db:
         return get_current_user_ws_token(token, db).id
 
-def get_member_ids(chat_id:int):
+def look_up_chat(chat_id:int, user_id:int):
+    """Who is in the chat, and whether a block stops this user from sending there."""
     with SessionLocal() as db:
-        return {m.user_id for m in db.query(ChatMember).filter(ChatMember.chat_id == chat_id)}
+        member_ids = {member for member, in db.query(ChatMember.user_id).filter(ChatMember.chat_id == chat_id)}
+        return member_ids, user_id in member_ids and may_not_send(db, chat_id, user_id, member_ids)
+
+def find_typing_audience(user_id:int, member_ids:set):
+    with SessionLocal() as db:
+        return member_ids - {user_id} - who_blocked(db, user_id, member_ids)
 
 def save_message(user_id:int, envelope:MessageIn, reply_to:dict=None):
     with SessionLocal() as db:
@@ -96,9 +103,15 @@ async def handle_envelope(user_id:int, device_id:str, websocket:WebSocket, envel
         return
 
     # Being logged in isn't enough: every other envelope acts on a chat, so check membership
-    member_ids = await asyncio.to_thread(get_member_ids, envelope.chat_id)
+    member_ids, blocked = await asyncio.to_thread(look_up_chat, envelope.chat_id, user_id)
     if user_id not in member_ids:
         await send_error(websocket, "Not a member of this chat", envelope)
+        return
+    # Taking back your own words is always allowed
+    if blocked and not isinstance(envelope, DeleteIn):
+        if not isinstance(envelope, (ReceiptIn, TypingIn)):
+            # The same for both sides, so it doesn't say who blocked whom
+            await send_error(websocket, "You can't send messages in this chat", envelope)
         return
 
     if isinstance(envelope, MessageIn):
@@ -156,7 +169,7 @@ async def handle_receipt(user_id:int, envelope:ReceiptIn):
 
 async def handle_typing(user_id:int, envelope:TypingIn, member_ids:set):
     # Never stored: a lost typing notice doesn't matter
-    for member_id in member_ids - {user_id}:
+    for member_id in await asyncio.to_thread(find_typing_audience, user_id, member_ids):
         await manager.send_to_user(member_id, {
             "type": "TYPING", "chat_id": envelope.chat_id, "user_id": user_id
         })

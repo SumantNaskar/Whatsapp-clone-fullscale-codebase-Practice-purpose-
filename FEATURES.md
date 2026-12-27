@@ -19,7 +19,7 @@ has a chapter in [docs/core-features.md](docs/core-features.md). Every ticked fe
 - [x] **8. Per-member read receipts.** *Watermarks that merge*
 
 ## Safety
-- [ ] **9. Blocking a user.** *Checking at the time of effect*
+- [x] **9. Blocking a user.** *Checking at the time of effect*
 - [ ] **10. Rate limiting.** *Token buckets and atomic scripts*
 - [ ] **11. Logout, refresh tokens and revocation.** *Stateless versus stateful trust*
 - [ ] **12. WebSocket token out of the URL.** *Keeping secrets out of logs*
