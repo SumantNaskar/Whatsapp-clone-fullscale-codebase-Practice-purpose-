@@ -1,6 +1,7 @@
 /** Everything the screens show, and how it changes. Pure functions: no network, no clock, no browser. */
 import { compare } from "./order";
-import type { Blocked, Chat, Marks, Member, Message } from "./types";
+import type { Status } from "./socket";
+import type { Blocked, Chat, Marks, Member, Message, Reference } from "./types";
 
 export type History = {
   messages: Message[]; // oldest first
@@ -9,6 +10,9 @@ export type History = {
 
 /** How far somebody has got in a chat: the ids of the last message they received and read. */
 export type Reached = { delivered?: string; read?: string };
+
+/** refused: why the server didn't take it. The user can try again or give up. */
+export type Pending = { client_msg_id: string; chat_id: number; content: string; reply_to: Reference | null; refused?: string };
 
 export type State = {
   chats: Chat[] | null; // null until loaded; the most recently active first
@@ -19,12 +23,13 @@ export type State = {
   typing: Record<number, number[]>; // chat, who is typing there
   quotes: Record<string, Message | null>; // messages that replies refer to, and that aren't on the screen
   blocked: Blocked[];
-  online: boolean;
+  pending: Pending[]; // my messages that the server hasn't confirmed, in the order I wrote them
+  connection: Status;
   notice: string | null; // something that went wrong, for the user to read
 };
 
 export const EMPTY: State = {
-  chats: null, open: null, histories: {}, members: {}, receipts: {}, typing: {}, quotes: {}, blocked: [], online: false, notice: null,
+  chats: null, open: null, histories: {}, members: {}, receipts: {}, typing: {}, quotes: {}, blocked: [], pending: [], connection: "connecting", notice: null,
 };
 
 export function merge(known: Message[], incoming: Message[]): Message[] {

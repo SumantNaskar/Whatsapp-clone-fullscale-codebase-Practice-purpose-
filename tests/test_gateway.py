@@ -138,3 +138,32 @@ def test_listener_recovers_when_redis_drops(client, redis, monkeypatch):
 
 def test_health_names_the_gateway(client):
     assert client.get("/health").json() == {"status": "ok", "gateway": "gateway-local"}
+
+def test_a_device_that_moves_to_another_gateway_loses_its_old_socket(client, redis):
+    with connect(client, 1) as old:
+        redis.set("conn:1:phone", "gateway-b")  # what the other gateway does
+        redis.publish("gateway-control", json.dumps({"moved": [1, "phone"]}))
+        with pytest.raises(WebSocketDisconnect) as closed:
+            old.receive_json()
+        assert closed.value.code == 4000
+    assert redis.get("conn:1:phone") == "gateway-b" and redis.smembers("devices:1") == {"phone"}
+
+def test_the_old_socket_cannot_claim_the_device_back(client, redis):
+    with connect(client, 1) as old:
+        redis.set("conn:1:phone", "gateway-b")
+        old.send_json({"type": "PING"})
+        with pytest.raises(WebSocketDisconnect):
+            while True:
+                old.receive_json()
+    assert redis.get("conn:1:phone") == "gateway-b"
+
+def test_moving_here_tells_the_other_gateways_and_a_late_notice_is_ignored(client, redis):
+    listener = redis.pubsub()
+    listener.subscribe("gateway-control")
+    listener.get_message(timeout=2)
+    redis.set("conn:1:phone", "gateway-b")
+    with connect(client, 1) as phone:
+        # Our own gateway hears it too, and must not close the new socket
+        assert json.loads(listener.get_message(timeout=2)["data"]) == {"moved": [1, "phone"]}
+        phone.send_json({"type": "PING"})
+        assert phone.receive_json() == {"type": "PONG"}

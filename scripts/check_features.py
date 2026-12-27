@@ -682,6 +682,17 @@ async def overview():
         found = await bob.api("GET", "/channels/browse?search="+channel["title"][:4].lower().replace("%", "%25"))
         check("a channel can be found by part of its name", channel["id"] in [c["id"] for c in found])
 
+@feature
+async def moving_between_gateways():
+    (alice, bob) = await new_people("alice", "bob")
+    chat = await new_chat(alice, bob)
+    async with alice, bob:
+        elsewhere = Person(bob.user, next(g for g in GATEWAYS if g != bob.base_url))
+        async with elsewhere:
+            check("the old socket is closed with 4000", await wait_until(lambda: bob.socket.close_code == 4000, 5))
+            sent = await alice.say(chat, unique("where are you"))
+            check("and messages reach the new one", await elsewhere.got("MESSAGE", message_id=sent["msg_id"]))
+
 # ---------------------------------------------------------------------------------------------------
 
 async def main(wanted:list):

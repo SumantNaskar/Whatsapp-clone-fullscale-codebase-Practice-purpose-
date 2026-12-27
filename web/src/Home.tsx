@@ -26,7 +26,7 @@ export function Home() {
     <div className="main">
       <aside>
         <header>
-          <strong>{store.me.name}</strong> <small role="status">{state.online ? "" : "not connected"}</small>
+          <strong>{store.me.name}</strong> <small role="status">{state.connection === "connecting" ? "connecting…" : ""}</small>
         </header>
         <nav>
           <button onClick={() => show("new")}>New chat</button>
@@ -36,6 +36,7 @@ export function Home() {
         <ChatList onOpen={open} />
       </aside>
       <main>
+        {state.connection === "replaced" && <p className="notice" role="alert">This chat is open in another tab <button onClick={() => store.reconnect()}>Use it here</button></p>}
         {state.notice && <p className="notice" role="alert">{state.notice} <button onClick={() => store.dismiss()}>OK</button></p>}
         {page === "new" && <NewChat onCreated={open} />}
         {page === "channels" && <Channels onOpen={open} />}

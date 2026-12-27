@@ -35,3 +35,13 @@ Explained in [docs/observability.md](docs/observability.md).
 - [x] **JSON logs** with the trace id. *Correlation*
 - [x] **Alerts**, tested on made-up numbers and real failures. *Symptoms, duration, missing data*
 - [x] **The cost of all this**, measured. *Overhead*
+
+## Web client
+
+Explained in [docs/web-client.md](docs/web-client.md).
+
+- [x] **Served by nginx** from the same origin as the API. *Content security policy, one refresh for all tabs*
+- [x] **Screens**: chat list with unread counts, history by scrolling, groups, channels, profile, blocking. *Derived data*
+- [x] **Chat window**: ticks, typing, edits, deletions, replies, reactions. *Pure state changes*
+- [x] **Connection** that comes back, and messages shown at once. *Failure detection, backoff with jitter, a client-side outbox*
+- [x] **Two browsers in a test**, also while gateways are killed. *End-to-end testing*

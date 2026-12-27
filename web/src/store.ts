@@ -1,9 +1,11 @@
 /** Holds the state, and does what changes it. The screens read it with useStore and call its methods. */
 import { createContext, useContext, useSyncExternalStore } from "react";
 import { api } from "./api";
+import { Cursors } from "./cursors";
 import { compare } from "./order";
-import { Connection } from "./socket";
-import { addMessage, advance, advanceAll, EMPTY, merge, replaceMessage, setHistory, setTyping, updateChat, type State } from "./state";
+import { Outbox, type Outgoing } from "./outbox";
+import { Connection, type Status } from "./socket";
+import { addMessage, advance, advanceAll, EMPTY, merge, replaceMessage, setHistory, setTyping, updateChat, type Pending, type State } from "./state";
 import type { Blocked, Chat, Envelope, Marks, Member, Message, Reference } from "./types";
 
 const PAGE = 30;
@@ -17,6 +19,7 @@ function deviceId() {
   return id;
 }
 
+const asPending = ({ client_msg_id, chat_id, content, reply_to }: Outgoing): Pending => ({ client_msg_id, chat_id, content: content!, reply_to: reply_to ?? null });
 const reference = (message: Message): Reference => ({ msg_id: message.message_id, sent_at: message.sent_at });
 
 export class Store {
@@ -26,14 +29,27 @@ export class Store {
   private loadingOlder = new Set<number>();
   private typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private lastTyped = 0;
-  private waiting = new Map<string, { resolve: (ack: Reference) => void; reject: (reason: Error) => void }>();
+  private cursors = new Cursors();
+  private outbox: Outbox;
   // When a message last changed by a live event, in steps of a counter. See fetchPage
   private changed = new Map<string, number>();
   private clock = 0;
   // The latest live messages. One can arrive while its chat is still loading, too late to be in the answer
   private recent: Message[] = [];
 
-  constructor(readonly me: { id: number; name: string }) {}
+  constructor(readonly me: { id: number; name: string }) {
+    // Reloading the page mustn't lose what is still waiting. It stays with this tab
+    const key = `outbox:${me.id}`;
+    const saved: Outgoing[] = JSON.parse(sessionStorage.getItem(key) ?? "[]");
+    this.state = { ...EMPTY, pending: saved.filter((e) => e.type === "MESSAGE").map(asPending) };
+    this.outbox = new Outbox(saved, {
+      send: (envelope) => this.connection?.send(envelope) ?? false,
+      onAck: this.confirmed,
+      onRefused: this.refused,
+      onSilence: () => this.connection?.lost(),
+      save: (queue) => sessionStorage.setItem(key, JSON.stringify(queue)),
+    });
+  }
 
   subscribe = (tell: () => void) => {
     this.listeners.add(tell);
@@ -48,7 +64,7 @@ export class Store {
   }
 
   start() {
-    this.connection = new Connection(deviceId(), this.receive, (online) => this.set({ ...this.state, online }));
+    this.connection = new Connection(deviceId(), this.receive, this.onStatus);
     this.connection.start();
     document.addEventListener("visibilitychange", this.lookedAt);
     this.loadBlocked().catch(() => {});
@@ -58,6 +74,19 @@ export class Store {
     this.connection?.stop();
     document.removeEventListener("visibilitychange", this.lookedAt);
   }
+
+  /** Take the connection back from another tab, or stop waiting for the next attempt. */
+  reconnect() {
+    this.connection?.tryNow();
+  }
+
+  private onStatus = (connection: Status) => {
+    if (connection !== "online") {
+      this.cursors.disconnected();
+      this.outbox.disconnected();
+    }
+    this.set({ ...this.state, connection });
+  };
 
   dismiss() {
     this.set({ ...this.state, notice: null });
@@ -73,6 +102,8 @@ export class Store {
       else if (chat.last_message && this.hasRead(chat.id, chat.last_message.message_id)) chat.unread = 0;
       if (chat.unread && chat.kind !== "channel") this.sendReceipt(chat.id, "DELIVERED", chat.last_message!);
     }
+    // Events up to here are part of what was loaded
+    for (const chat of chats) this.cursors.begin(chat.id, chat.last_message?.sent_at ?? chat.created_at);
     this.set({ ...this.state, chats });
     this.lookedAt();
   }
@@ -154,9 +185,13 @@ export class Store {
   // ---- What the server tells us
 
   private receive = (envelope: Envelope) => {
+    if ("event_id" in envelope && !this.cursors.take(envelope)) return;
     switch (envelope.type) {
       case "READY":
-        this.loadChats().catch(() => {});
+        this.onReady().catch(() => this.connection?.lost());
+        break;
+      case "SYNC_DONE":
+        this.onSynced(envelope);
         break;
       case "MESSAGE":
         this.onMessage(envelope);
@@ -179,13 +214,32 @@ export class Store {
         this.showTyping(envelope.chat_id, envelope.user_id);
         break;
       case "ACK":
-        this.waiting.get(envelope.client_msg_id)?.resolve(envelope);
+        this.outbox.answered(envelope);
         break;
       case "ERROR":
-        if (envelope.client_msg_id) this.waiting.get(envelope.client_msg_id)?.reject(new Error(envelope.detail));
+        // Without an id it can only be about SYNC, which costs as much as several messages
+        if (!this.outbox.answered(envelope) && envelope.retry_after_ms !== undefined && !this.cursors.isSynced) {
+          setTimeout(() => this.connection?.send(this.cursors.request()), envelope.retry_after_ms);
+        }
         break;
     }
   };
+
+  private async onReady() {
+    // First what we have loaded, then what happened since. The other way round there would be a gap in between
+    if (!this.state.chats) await this.loadChats();
+    // The oldest unconfirmed message goes before SYNC. If it had arrived, its ACK comes first and gives it its
+    // id. Otherwise SYNC would bring it as an unknown message, and it would be on the screen twice
+    this.outbox.connected();
+    this.connection?.send(this.cursors.request());
+  }
+
+  private onSynced(envelope: Extract<Envelope, { type: "SYNC_DONE" }>) {
+    this.cursors.done(envelope);
+    this.loadChats().catch(() => {});
+    // Away for longer than the server keeps its log
+    for (const chatId of envelope.reload) if (this.state.histories[chatId]) this.loadNewest(chatId).catch(() => {});
+  }
 
   private onMessage(message: Message) {
     const chat = this.state.chats?.find((c) => c.id === message.chat_id);
@@ -243,6 +297,8 @@ export class Store {
     const kind = status === "READ" ? "read" : "delivered";
     const before = this.state.receipts[chatId]?.[this.me.id]?.[kind];
     if (before && compare(message.message_id, before) <= 0) return;
+    // A receipt covers everything before it, and until SYNC_DONE something before it may be missing
+    if (!this.cursors.isSynced) return;
     if (this.connection?.send({ type: "RECEIPT", chat_id: chatId, status, ...reference(message) })) {
       this.set(advance(this.state, chatId, this.me.id, kind, message.message_id));
     }
@@ -269,29 +325,51 @@ export class Store {
 
   // ---- What the user does
 
-  private request(envelope: { type: string; chat_id: number } & Record<string, unknown>): Promise<Reference> {
-    const client_msg_id = crypto.randomUUID();
-    return new Promise<Reference>((resolve, reject) => {
-      this.waiting.set(client_msg_id, { resolve, reject });
-      if (!this.connection?.send({ ...envelope, client_msg_id })) reject(new Error("Not connected"));
-    }).finally(() => this.waiting.delete(client_msg_id));
+  /** Shows the message at once, and sends it now or when we're connected again. */
+  sendMessage(chatId: number, content: string, replyTo: Reference | null) {
+    const envelope = { type: "MESSAGE", chat_id: chatId, content, reply_to: replyTo, client_msg_id: crypto.randomUUID() };
+    this.set({ ...this.state, pending: [...this.state.pending, asPending(envelope)] });
+    this.outbox.add(envelope);
   }
 
-  async sendMessage(chatId: number, content: string, replyTo: Reference | null) {
-    const { msg_id, sent_at } = await this.request({ type: "MESSAGE", chat_id: chatId, content, reply_to: replyTo });
-    const message = { chat_id: chatId, message_id: msg_id, sender_id: this.me.id, content, sent_at, edited_at: null, deleted: false, hidden: false, reply_to: replyTo, reactions: {} };
+  /** The server has it. From now on it is a message like any other, under the id the server gave it. */
+  private confirmed = (sent: Outgoing, { msg_id, sent_at }: Reference) => {
+    if (sent.type !== "MESSAGE") return;
+    const message = {
+      chat_id: sent.chat_id, message_id: msg_id, sender_id: this.me.id, content: sent.content!, sent_at, edited_at: null,
+      deleted: false, hidden: false, reply_to: sent.reply_to ?? null, reactions: {},
+    };
+    // Both in one step, so that it's never on the screen twice, or not at all
+    this.state = withoutPending(this.state, sent.client_msg_id);
     this.show(message, true);
+  };
+
+  private refused = (sent: Outgoing, reason: string) => {
+    if (sent.type !== "MESSAGE") this.set({ ...this.state, notice: reason });
+    else this.set({ ...this.state, pending: this.state.pending.map((p) => (p.client_msg_id === sent.client_msg_id ? { ...p, refused: reason } : p)) });
+  };
+
+  retry(pending: Pending) {
+    this.discard(pending);
+    this.sendMessage(pending.chat_id, pending.content, pending.reply_to);
   }
 
-  // The screen changes when the server says so, because it may have changed meanwhile or refuse
-  async edit(message: Message, content: string) {
-    await this.request({ type: "EDIT", chat_id: message.chat_id, ...reference(message), content });
+  discard(pending: Pending) {
+    this.set(withoutPending(this.state, pending.client_msg_id));
   }
-  async remove(message: Message) {
-    await this.request({ type: "DELETE", chat_id: message.chat_id, ...reference(message) });
+
+  // These show when the server says so, because the message may have changed meanwhile, or it may refuse
+  edit(message: Message, content: string) {
+    this.change(message, { type: "EDIT", content });
   }
-  async react(message: Message, emoji: string | null) {
-    await this.request({ type: "REACTION", chat_id: message.chat_id, ...reference(message), emoji });
+  remove(message: Message) {
+    this.change(message, { type: "DELETE" });
+  }
+  react(message: Message, emoji: string | null) {
+    this.change(message, { type: "REACTION", emoji });
+  }
+  private change(message: Message, what: { type: string } & Record<string, unknown>) {
+    this.outbox.add({ ...what, chat_id: message.chat_id, ...reference(message), client_msg_id: crypto.randomUUID() });
   }
 
   /** Called at every keystroke, and tells the others now and then. */
@@ -300,11 +378,10 @@ export class Store {
     this.lastTyped = Date.now();
     this.connection?.send({ type: "TYPING", chat_id: chatId });
   }
+}
 
-  /** Runs something the user asked for, and shows why if it fails. */
-  try(work: Promise<unknown>) {
-    work.catch((e: Error) => this.set({ ...this.state, notice: e.message }));
-  }
+function withoutPending(state: State, clientId: string): State {
+  return { ...state, pending: state.pending.filter((p) => p.client_msg_id !== clientId) };
 }
 
 export const StoreContext = createContext<Store>(null!);

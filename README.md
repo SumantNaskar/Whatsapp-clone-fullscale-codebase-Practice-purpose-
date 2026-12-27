@@ -12,6 +12,7 @@ is part of the lesson.
 | [FEATURES.md](FEATURES.md) | Every feature, and the concept behind it |
 | [docs/core-features.md](docs/core-features.md) | The second course: what it takes to build each feature well |
 | [docs/observability.md](docs/observability.md) | The third course: metrics, traces, logs and alerts, and what they cost |
+| [docs/web-client.md](docs/web-client.md) | The web client: what a browser must do so that the guarantees reach the user |
 | [docs/review.md](docs/review.md) | The review before merging: method, findings, and what remains open |
 | [app/bugs.md](app/bugs.md) | Every bug this project had, by layer, with the concept it teaches |
 | [tests/](tests) | Each concept as a small runnable example |
@@ -50,7 +51,7 @@ docker compose up -d --build --wait
 
 | Container | What it is | Port on this computer |
 |---|---|---|
-| `nginx` | The front door. Sends each user to the gateway with fewer connections | 8000 |
+| `nginx` | The front door: serves the web client, and sends each user to the gateway with fewer connections | [8000](http://localhost:8000) |
 | `gateway-a`, `gateway-b` | The same API and WebSocket gateway, twice | 8001, 8002 |
 | `relay` | Outbox relay | |
 | `fanout` | Fan-out consumer | |
@@ -70,6 +71,8 @@ python -m scripts.demo
 python -m scripts.check_two_gateways
 python -m scripts.check_features     # every feature in FEATURES.md, on the real servers
 ```
+
+**Open <http://localhost:8000>** and register. For a second person, use a private window.
 
 The REST API is documented at <http://localhost:8000/docs>. `docker compose logs -f relay fanout`
 shows the workers, and `docker compose down` stops everything and deletes its data.

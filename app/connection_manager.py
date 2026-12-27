@@ -8,7 +8,7 @@ the shared part:
     last_seen:{user}           Unix time of the last disconnect
     gateway-channel:{gateway}  Pub/Sub channel each gateway listens on, for chats
     gateway-bulk:{gateway}     the same for channel posts, so they can't hold up chats
-    gateway-control            every gateway listens: login sessions that have ended
+    gateway-control            every gateway listens: login sessions that have ended, devices that moved
 """
 import asyncio
 import json
@@ -33,6 +33,15 @@ BULK_CHUNK = 50
 # How long one chunk waits for slow phones. They can still find the post in the history
 BULK_SEND_SECONDS = 1
 
+# A socket whose device has moved to another gateway must not claim it back. Looking and writing in two steps
+# would leave a gap in which the device can move
+KEEP_IF_MINE = """
+local owner = redis.call('GET', KEYS[1])
+if owner and owner ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+return 1
+"""
+
 def _registry_key(user_id:int, device_id:str):
     return "conn:" + str(user_id) + ":" + device_id
 
@@ -54,6 +63,12 @@ class ConnectionManager:
         await redis_client.publish("gateway-control", json.dumps({"ended": str(session_id)}))
 
     async def _on_control_payload(self, payload:dict):
+        if "moved" in payload:
+            user_id, device_id = payload["moved"]
+            # Look again: it may have come back here while this notice was on its way
+            if await redis_client.get(_registry_key(user_id, device_id)) != GATEWAY_ID:
+                await self._drop_replaced(user_id, device_id)
+            return
         ended = [key for key, session_id in self.sessions.items() if session_id == payload["ended"]]
         for key in ended:
             websocket = self.local_connection[key]
@@ -110,7 +125,10 @@ class ConnectionManager:
         replaced = self.local_connection.get(key)
         self.local_connection[key] = websocket
         self.sessions[key] = str(session_id)
-        await redis_client.set(_registry_key(user_id, device_id), GATEWAY_ID, ex=REGISTRY_TTL_SECONDS)
+        before = await redis_client.set(_registry_key(user_id, device_id), GATEWAY_ID, ex=REGISTRY_TTL_SECONDS, get=True)
+        if before not in (None, GATEWAY_ID):
+            # The old socket is on another gateway, which can't know that it has been replaced
+            await redis_client.publish("gateway-control", json.dumps({"moved": [user_id, device_id]}))
         await redis_client.sadd("devices:"+str(user_id), device_id)
         await websocket.send_json({"type": "READY"})
 
@@ -136,8 +154,22 @@ class ConnectionManager:
             await redis_client.set("last_seen:"+str(user_id), str(int(time.time())))
 
     async def heartbeat(self, user_id:int, device_id:str):
-        # set, not expire: expire can't bring back a key that already timed out
-        await redis_client.set(_registry_key(user_id, device_id), GATEWAY_ID, ex=REGISTRY_TTL_SECONDS)
+        """False if the device is connected elsewhere. Its socket here is closed then."""
+        # SET, not EXPIRE: that can't bring back a key that already timed out
+        mine = await redis_client.eval(KEEP_IF_MINE, 1, _registry_key(user_id, device_id), GATEWAY_ID, REGISTRY_TTL_SECONDS)
+        if not mine:
+            await self._drop_replaced(user_id, device_id)  # the notice about it got lost
+        return bool(mine)
+
+    async def _drop_replaced(self, user_id:int, device_id:str):
+        """Close a socket whose device is connected elsewhere now. The registry is about the new one, so leave it."""
+        websocket = self.local_connection.pop((user_id, device_id), None)
+        self.sessions.pop((user_id, device_id), None)
+        if websocket is not None:
+            try:
+                await websocket.close(4000)
+            except Exception:
+                pass  # It was already gone
 
     async def is_online(self, user_id:int):
         # The devices set never expires, so it can list devices from a crashed gateway.

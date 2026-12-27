@@ -89,3 +89,8 @@
 [x] main.py: FastAPI traces by itself, with one span per WebSocket connection. All messages of a connection became one trace. A connection isn't a request.
 [x] kafka_fanout_consumer.py: a deprecated call wrote a warning as plain text among the JSON lines. Nobody had noticed it before every line had to be readable by a program.
 [x] The dashboard's tile "services down" would have shown 0 for a stopped worker, because Prometheus forgets a container that is gone. Replaced by the alerts, one of which looks for missing numbers. Missing isn't zero.
+15. Found while building the web client
+[x] connection_manager.py: a device that reconnected through the other gateway left its old socket open. That one's next PING took the device back, so messages went to the old socket and the new one got nothing. Fencing: whoever was replaced must not act.
+[x] web/src/store.ts: a chat sometimes said "Loading..." for ever. The state was copied before an await and written back after it, undoing what had arrived meanwhile. Lost update, with a single thread.
+[x] web/src/ProfilePage.tsx: the form could be used before the profile had loaded, and the answer then overwrote what the user had entered. Last writer wins, and it was the wrong one.
+[x] web/src/style.css: on short received messages, the buttons for replying were hidden under the sidebar. Only a test with a real browser could notice.

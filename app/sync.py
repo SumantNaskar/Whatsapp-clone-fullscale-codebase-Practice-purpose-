@@ -79,7 +79,8 @@ async def catch_up(user_id:int, device_id:str, websocket, cursors:dict):
             for item in envelopes:
                 await websocket.send_json(item)
             # This can outlast the registration, and the client's PINGs wait behind it
-            await manager.heartbeat(user_id, device_id)
+            if not await manager.heartbeat(user_id, device_id):
+                return
         # Receipts aren't in the log. Only the latest marks matter, so they are simply sent again
         receipts = await asyncio.to_thread(_load_receipts, chat_id)
         if receipts:

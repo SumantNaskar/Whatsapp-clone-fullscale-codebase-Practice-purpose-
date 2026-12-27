@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Draft } from "./Composer";
-import { progress } from "./state";
+import { progress, type Pending } from "./state";
 import { useStore } from "./store";
 import type { Chat, Message, Reference } from "./types";
 
@@ -39,7 +39,7 @@ export function MessageRow({ chat, message, mine, onDraft }: { chat: Chat; messa
   function react(emoji: string) {
     setChoosing(false);
     // The one I already gave is taken back
-    store.try(store.react(message, message.reactions[emoji]?.includes(store.me.id) ? null : emoji));
+    store.react(message, message.reactions[emoji]?.includes(store.me.id) ? null : emoji);
   }
 
   return (
@@ -66,10 +66,28 @@ export function MessageRow({ chat, message, mine, onDraft }: { chat: Chat; messa
               <button onClick={() => onDraft({ kind: "reply", message })}>Reply</button>
               <button onClick={() => setChoosing(true)}>React</button>
               {mine && <button onClick={() => onDraft({ kind: "edit", message })}>Edit</button>}
-              {mine && <button onClick={() => confirm("Delete this message for everyone?") && store.try(store.remove(message))}>Delete</button>}
+              {mine && <button onClick={() => confirm("Delete this message for everyone?") && store.remove(message)}>Delete</button>}
             </>
           )}
         </div>
+      )}
+    </article>
+  );
+}
+
+/** A message that is on its way. */
+export function PendingRow({ chat, pending }: { chat: Chat; pending: Pending }) {
+  const [, store] = useStore();
+  return (
+    <article className="message mine pending" data-pending={pending.client_msg_id}>
+      {pending.reply_to && <Quote chat={chat} to={pending.reply_to} />}
+      <p className="text">{pending.content}</p>
+      {pending.refused ? (
+        <footer role="alert">
+          Not sent: {pending.refused} <button onClick={() => store.retry(pending)}>Try again</button> <button onClick={() => store.discard(pending)}>Discard</button>
+        </footer>
+      ) : (
+        <footer><span role="img" aria-label="waiting">🕓</span></footer>
       )}
     </article>
   );

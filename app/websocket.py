@@ -155,8 +155,8 @@ async def send_error(websocket:WebSocket, detail:str, envelope=None, **more):
 
 async def handle_envelope(user_id:int, device_id:str, websocket:WebSocket, envelope):
     if isinstance(envelope, PingIn):
-        await manager.heartbeat(user_id, device_id)
-        await websocket.send_json({"type": "PONG"})
+        if await manager.heartbeat(user_id, device_id):
+            await websocket.send_json({"type": "PONG"})
         return
 
     # Before any database work, which is what the limit is there to protect.

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Composer, type Draft } from "./Composer";
 import { GroupPanel } from "./GroupPanel";
-import { MessageRow, useName } from "./MessageRow";
+import { MessageRow, PendingRow, useName } from "./MessageRow";
 import { OtherPerson } from "./OtherPerson";
 import { useStore } from "./store";
 import { chatName, type Chat } from "./types";
@@ -57,6 +57,8 @@ function Messages({ chat, onNearTop, onDraft }: { chat: Chat; onNearTop: () => v
   const history = state.histories[chat.id];
   const box = useRef<HTMLDivElement>(null);
   const before = useRef({ height: 0, first: "", atEnd: true });
+  const mine = state.pending.length;
+  const lastPending = useRef(mine);
   const first = history?.messages[0]?.message_id ?? "";
 
   // Before the browser draws: stay at the end if we were there, or keep the same messages in view when older
@@ -64,7 +66,9 @@ function Messages({ chat, onNearTop, onDraft }: { chat: Chat; onNearTop: () => v
   useLayoutEffect(() => {
     const element = box.current!;
     const { height, first: oldFirst, atEnd } = before.current;
-    if (atEnd) element.scrollTop = element.scrollHeight;
+    const justSent = mine > lastPending.current; // then I want to see it, wherever I was reading
+    lastPending.current = mine;
+    if (atEnd || justSent) element.scrollTop = element.scrollHeight;
     else if (oldFirst && first !== oldFirst) element.scrollTop += element.scrollHeight - height;
     before.current.height = element.scrollHeight;
     before.current.first = first;
@@ -83,6 +87,9 @@ function Messages({ chat, onNearTop, onDraft }: { chat: Chat; onNearTop: () => v
       {history.complete && <p className="empty">This is where it begins</p>}
       {history.messages.map((message) => (
         <MessageRow key={message.message_id} chat={chat} message={message} mine={message.sender_id === store.me.id} onDraft={onDraft} />
+      ))}
+      {state.pending.filter((p) => p.chat_id === chat.id).map((pending) => (
+        <PendingRow key={pending.client_msg_id} chat={chat} pending={pending} />
       ))}
     </div>
   );
