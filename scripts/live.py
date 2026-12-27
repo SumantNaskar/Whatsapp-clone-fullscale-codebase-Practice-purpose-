@@ -73,6 +73,7 @@ class Client:
     async def __aexit__(self, *error):
         for task in self.tasks:
             task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
         await self.socket.close()
 
     async def _read(self):

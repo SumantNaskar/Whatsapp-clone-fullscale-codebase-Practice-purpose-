@@ -44,3 +44,8 @@
 [x] docker-compose.yml: Kafka refused to start with its controller on 0.0.0.0, because it advertises that address to others. Listeners versus advertised listeners.
 [x] docker-compose.yml: the MinIO image is no longer public, which stopped every other service from starting. Optional dependencies.
 [x] database.py: two gateways starting together could both try to create the tables. Check-then-act races and advisory locks.
+9. Found by the failover test
+[x] kafka_consumer.py: a restart paused all delivery for 44 seconds, because the consumer never told Kafka it was leaving. Graceful shutdown and consumer group membership.
+[x] connection_manager.py: a socket was accepted before it was registered in Redis, so a client could read its history and still miss a message sent to its old gateway. Ordering of handover steps.
+[x] nginx.conf: a gateway that came back was not used again for up to 30 seconds after a failed DNS lookup. Timeouts are part of recovery time.
+[x] database.py: when 150 users reconnected at once, requests holding every database connection waited for threads, and every thread waited for a connection, for 30 seconds. Deadlock and limiting concurrency.

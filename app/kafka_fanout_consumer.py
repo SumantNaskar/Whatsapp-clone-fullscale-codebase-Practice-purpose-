@@ -1,14 +1,12 @@
-import asyncio
 from app.database import SessionLocal
 from app.models import ChatMember
 from app.cassandra_db import get_message
 from app.connection_manager import manager
-from app.kafka_consumer import consume
+from app.kafka_consumer import run_consumer
 
 def run():
     print("Fan out consumer listening for message")
-    # One event loop for the whole process: the async Redis client is tied to the loop it first runs on
-    asyncio.run(consume("fan-out-consumer-group", handle_event))
+    run_consumer("fan-out-consumer-group", handle_event)
 
 async def handle_event(event:dict):
     chat_id = event["chat_id"]

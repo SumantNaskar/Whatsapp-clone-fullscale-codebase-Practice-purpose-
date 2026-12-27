@@ -198,6 +198,11 @@ after the work.
 - *Permanent*, such as broken JSON: log it and move on. Retrying a **poison message** would block
   everything behind it forever.
 
+**Say goodbye when you can.** Kafka gives each partition to one consumer. If that consumer vanishes,
+Kafka waits 45 seconds before giving its partitions to another, because it can't tell a crash from a
+slow network. A planned restart doesn't need that wait: `run_consumer` catches the shutdown signal
+and leaves the group. Here that cut the pause on restart from 44 seconds to 4.
+
 **`produce()` doesn't send.** It adds to a queue in memory. Only the delivery callback, which runs
 during `flush()`, says whether Kafka really has the message. `acks=all` means every in-sync replica
 has it.
@@ -247,7 +252,13 @@ know who Bob is, because Redis records where he ended up.
 server notices that the old one died. If the old connection's cleanup then deletes `conn:bob:phone`,
 Bob vanishes while connected. So `disconnect` first checks that the socket is still the current one.
 
-**See it run:** `test_reconnecting_replaces_the_old_socket` in `tests/test_gateway.py`
+**Register, then accept.** Bob's gateway dies and he reconnects to another. His app loads the history,
+then trusts the socket for everything newer. So the new gateway must be in Redis *before* it accepts
+the socket. The other way round, a message can be routed to the dead gateway just after Bob read the
+history, and he never finds out that he missed it.
+
+**See it run:** `test_reconnecting_replaces_the_old_socket` and
+`test_socket_is_registered_before_it_is_accepted` in `tests/test_gateway.py`
 
 ## 7. Who is online? Detecting failure
 
@@ -320,6 +331,10 @@ the thread:
 - **Don't hold pooled resources while idle.** The original gateway kept one database session per
   socket. SQLAlchemy's pool allows 15 connections by default, so the 16th user would have hung.
   Sessions are now opened per operation.
+- **Two pools can deadlock.** A request needs a thread *and* a database connection. When 150 users
+  reconnected at once, 15 requests held every connection and waited for a thread, while every thread
+  waited for a connection. Nothing moved for 30 seconds. `get_db` now lets only 15 requests start,
+  and the rest wait while holding nothing.
 - **An async client belongs to one event loop.** `asyncio.run` creates a new loop each time, so
   calling it per message broke the Redis client. Each consumer now runs one loop for its whole life.
 
@@ -424,6 +439,20 @@ Our numbers are in the [README](../README.md#messages-per-second-and-delivery-ti
 Notice that the test sends at a fixed rate even when replies are slow. A test that waits for each
 reply before sending the next message slows down together with the system, and so hides the problem.
 
+### Lab 9: lose a gateway under load
+Run `python -m scripts.failover_test`. Then remove one client duty at a time from
+`ReconnectingClient` in `scripts/failover_test.py`, and predict the result before each run:
+
+| Remove | What to look for |
+|---|---|
+| The `_catch_up` call in `_reconnect` | *Lost* is no longer 0 |
+| The loop that resends `unacked` | Messages that were never accepted, so the script fails |
+| The random wait | Everyone returns at once. Does it matter with 150 users? With 100,000? |
+
+**A trap we fell into.** After a failure, nginx tries a gateway with one request, and only sends more
+when that request finishes. If it's a WebSocket, that takes hours, so a healthy gateway sat empty.
+Health checks designed for short requests can misjudge long connections.
+
 ## 12. What happens when each part fails
 
 | Down | Sending | Receiving live | Data lost? |
@@ -432,7 +461,7 @@ reply before sending the next message slows down together with the system, and s
 | Outbox relay | Works | Paused | No, rows wait |
 | Cassandra | Works | Paused; history unavailable | No, rows wait |
 | Kafka | Works | Paused | No, rows wait |
-| Fan-out consumer | Works | Paused | No, offsets wait |
+| Fan-out consumer | Works | Paused; up to 45 seconds more after a crash | No, offsets wait |
 | Redis | Sockets can't connect | Stops | Live notices only |
 | One gateway | Its users reconnect | Its users reconnect | No |
 

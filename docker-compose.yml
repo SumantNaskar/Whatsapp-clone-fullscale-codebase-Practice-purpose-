@@ -17,6 +17,9 @@ x-app: &app
     MINIO_ENDPOINT: minio:9000
   # Restarts a process that crashed. A container you kill yourself stays down
   restart: on-failure
+  # Passes on the "please stop" signal, which Linux doesn't deliver to a container's first process
+  # unless that process asks for it
+  init: true
 
 x-gateway: &gateway
   <<: *app

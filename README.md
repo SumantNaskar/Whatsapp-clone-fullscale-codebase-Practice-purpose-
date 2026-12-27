@@ -114,7 +114,8 @@ first three rows crash at exact points.
 
 `python -m scripts.load_test` connects 300 users through nginx. Half of them send, at a fixed total
 rate for 10 seconds, whether or not the system keeps up. ACK is how long the sender waits to know
-the message is safe. Delivery is from sending to the friend's socket. No accepted message was lost in any run.
+the message is safe. Delivery is from sending to the friend's socket. The users connect in turn, so nginx puts
+the two friends on different gateways and every message has to cross. No accepted message was lost in any run.
 
 | Fan-out consumers | Sent per second | Delivered per second | ACK, median | Delivery, median | Delivery, 95% | Delivery, 99% |
 |---|---|---|---|---|---|---|
@@ -135,6 +136,29 @@ the message is safe. Delivery is from sending to the friend's socket. No accepte
   outbox hides the queue from the sender.
 - **Three consumers move the bottleneck.** They reached 336 a second, and then the gateways became
   the limit: each used about 1.6 CPU cores, while the consumers used less than half a core each.
+
+### Losing a gateway
+
+`python -m scripts.failover_test` has 300 users send 100 messages a second, then kills gateway A
+without warning. Times count from the kill.
+
+| Run | Users dropped | Back online, median | Back online, last user | Slowest message | Other chats, 95% | Messages sent | Found in history | Lost |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 150 of 300 | 1.0 s | 2.1 s | 3.2 s | 308 ms | 1500 | 37 | **0** |
+| 2 | 150 of 300 | 0.7 s | 1.6 s | 2.5 s | 251 ms | 1500 | 29 | **0** |
+| 3 | 150 of 300 | 0.7 s | 2.0 s | 3.1 s | 309 ms | 1500 | 38 | **0** |
+| 4 | 150 of 300 | 1.1 s | 1.9 s | 3.1 s | 264 ms | 1500 | 40 | **0** |
+| 5 | 150 of 300 | 0.8 s | 1.9 s | 3.0 s | 292 ms | 1500 | 27 | **0** |
+
+- **"Lost" is 0 only because the clients help.** They reconnect, resend anything without an ACK, and
+  load the history. *Found in history* counts messages that were routed to the dead gateway and
+  would have been missed without that last step.
+- **"Other chats"** are those where both people were on the surviving gateway. They slowed a little
+  while it took in 150 extra users.
+- Up to 0.5 seconds of each user's time is a random wait, so they don't all return in the same instant.
+
+This test found four bugs, now fixed. One, a deadlock, only showed up in some runs, and made the last
+user wait 38 seconds. See section 9 of [app/bugs.md](app/bugs.md).
 
 ## Settings
 

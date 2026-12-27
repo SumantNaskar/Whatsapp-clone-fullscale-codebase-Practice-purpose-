@@ -2,12 +2,12 @@ import asyncio
 from app.database import SessionLocal
 from app.models import ChatMember, PushToken
 from app.connection_manager import manager
-from app.kafka_consumer import consume
+from app.kafka_consumer import run_consumer
 from app.push_notification import get_provider
 
 def run():
     print("Started offline push fan out to consumer")
-    asyncio.run(consume("offline-fan-out-consumer-group", handle_event))
+    run_consumer("offline-fan-out-consumer-group", handle_event)
 
 async def handle_event(event):
     chat_id = event["chat_id"]

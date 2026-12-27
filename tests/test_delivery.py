@@ -1,6 +1,7 @@
 """Concepts: at-least-once delivery, offset commits, idempotent consumers, poison messages."""
 import asyncio
 import json
+import signal
 import uuid
 from datetime import datetime, timezone
 import pytest
@@ -58,6 +59,23 @@ def test_failed_event_is_retried_and_its_offset_is_not_committed(redis, no_backo
     offsets = [p.offset for p in reader.committed([TopicPartition(topic, p) for p in partitions], timeout=10)]
     reader.close()
     assert max(offsets) == 1  # the next read starts at the failed event, so it isn't lost
+
+def test_shutdown_signal_lets_the_consumer_leave_its_group(monkeypatch):
+    cleaned_up = []
+    async def consume(group_id, handle_event):
+        try:
+            signal.raise_signal(signal.SIGTERM)
+            await asyncio.sleep(10)
+        finally:
+            cleaned_up.append(group_id)
+    monkeypatch.setattr(kafka_consumer, "consume", consume)
+    original = signal.getsignal(signal.SIGTERM)
+    try:
+        with pytest.raises(SystemExit):
+            kafka_consumer.run_consumer("group", None)
+    finally:
+        signal.signal(signal.SIGTERM, original)
+    assert cleaned_up == ["group"]
 
 def test_a_message_from_alice_to_bob(client, sessions, cassandra, redis, monkeypatch):
     """The whole journey: socket, outbox, Cassandra, Kafka, consumers, Redis, socket, receipt, push."""

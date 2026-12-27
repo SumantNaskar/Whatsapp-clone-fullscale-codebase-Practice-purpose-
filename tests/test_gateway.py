@@ -1,4 +1,5 @@
 """Concepts: failing closed, cross-gateway routing, failure detection, authorisation."""
+import asyncio
 import json
 import uuid
 import pytest
@@ -77,6 +78,15 @@ def test_reconnecting_replaces_the_old_socket(client, redis):
         assert new.receive_json() == {"type": "PONG"}
         assert redis.exists("conn:1:phone") and client.portal.call(manager.send_to_user, 1, {"type": "X"})
         assert new.receive_json() == {"type": "X"}
+
+def test_socket_is_registered_before_it_is_accepted(redis):
+    """Otherwise a message sent in between goes to the old gateway, and the client never misses it."""
+    registered_at_accept = []
+    class Socket:
+        async def accept(self):
+            registered_at_accept.append(redis.get("conn:2:phone"))
+    asyncio.run(connection_manager.ConnectionManager().connect(2, "phone", Socket()))
+    assert registered_at_accept == ["gateway-local"]
 
 def test_listener_recovers_when_redis_drops(client, redis, monkeypatch):
     broken = connection_manager.ConnectionManager()

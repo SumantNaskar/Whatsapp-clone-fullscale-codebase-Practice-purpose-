@@ -1,10 +1,12 @@
+import asyncio
 import time
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
 from app.config import DATABASE_URL
 
-engine = create_engine(DATABASE_URL)
+MAX_CONNECTIONS = 15
+engine = create_engine(DATABASE_URL, pool_size=MAX_CONNECTIONS, max_overflow=0)
 SessionLocal = sessionmaker(bind=engine)
 
 # Any number works, as long as every process uses the same one
@@ -30,10 +32,17 @@ def init_db():
 
     raise RuntimeError("Failed to connect to Postgres after multiple attempts") from last_error
 
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+# A request keeps its connection from the login check until it's finished, and needs a thread for each
+# step. In a rush, waiting requests would take every thread, and those holding the connections couldn't
+# get one to finish: a deadlock. So requests wait here, before they hold anything.
+_request_slots = asyncio.Semaphore(MAX_CONNECTIONS)
+
+async def get_db():
+    async with _request_slots:
+        db = SessionLocal()
+        try:
+            yield db
+        finally:
+            # Not in a thread, because that would mean waiting for one while holding a connection
+            db.close()
 

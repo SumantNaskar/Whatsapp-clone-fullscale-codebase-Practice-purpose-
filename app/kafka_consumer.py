@@ -1,5 +1,7 @@
 import asyncio
 import json
+import signal
+import sys
 import uuid
 from datetime import datetime
 from confluent_kafka import Consumer
@@ -67,3 +69,10 @@ async def consume(group_id:str, handle_event):
             consumer.commit(message=msg, asynchronous=False)
     finally:
         consumer.close()
+
+def run_consumer(group_id:str, handle_event):
+    # Without this, a normal shutdown (SIGTERM) skips the finally block above. Kafka would then keep
+    # this consumer's partitions reserved until its session timeout, and pause delivery for 45 seconds
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    # One event loop for the whole process: the async Redis client is tied to the loop it first runs on
+    asyncio.run(consume(group_id, handle_event))
