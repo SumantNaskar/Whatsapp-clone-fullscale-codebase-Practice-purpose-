@@ -92,3 +92,6 @@ def test_listener_recovers_when_redis_drops(client, redis, monkeypatch):
     listener = client.portal.start_task_soon(broken.start_pubsub_listener)
     assert wait_for(lambda: redis.pubsub_numsub("gateway-channel:gateway-local")[0][1] == 2)
     listener.cancel()
+
+def test_health_names_the_gateway(client):
+    assert client.get("/health").json() == {"status": "ok", "gateway": "gateway-local"}

@@ -40,3 +40,7 @@
 [x] push_notification.py: iOS text belongs in aps.alert, and rejected notifications were ignored. Checking results.
 [x] hmac_presigned_url.py: paths starting with / never verified, /A and /a shared a signature, and the real request method wasn't checked. Canonicalisation.
 [x] transactional_outbox.py: broker_inbox, chat_id and deduplicated_count didn't exist, so the simulation crashed.
+8. Found when it first ran on real servers
+[x] docker-compose.yml: Kafka refused to start with its controller on 0.0.0.0, because it advertises that address to others. Listeners versus advertised listeners.
+[x] docker-compose.yml: the MinIO image is no longer public, which stopped every other service from starting. Optional dependencies.
+[x] database.py: two gateways starting together could both try to create the tables. Check-then-act races and advisory locks.

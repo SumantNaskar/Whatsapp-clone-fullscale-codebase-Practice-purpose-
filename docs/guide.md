@@ -238,6 +238,11 @@ is acceptable here because the message is already in Cassandra, and Bob's app ca
 when it reconnects. Use a durable log (Kafka) for what must not be lost, and Pub/Sub for what only
 matters now. Typing notices use Pub/Sub alone.
 
+**Who decides where Bob connects?** A load balancer. `nginx/nginx.conf` sends each new connection to
+the gateway with the fewest open ones (`least_conn`). Taking turns works for short requests, but
+sockets last for hours: after a restart, one gateway would stay nearly empty. Nginx doesn't need to
+know who Bob is, because Redis records where he ended up.
+
 **Reconnects race with cleanup.** Bob's phone switches networks and opens a new socket before the
 server notices that the old one died. If the old connection's cleanup then deletes `conn:bob:phone`,
 Bob vanishes while connected. So `disconnect` first checks that the socket is still the current one.
@@ -318,6 +323,10 @@ the thread:
 - **An async client belongs to one event loop.** `asyncio.run` creates a new loop each time, so
   calling it per message broke the Redis client. Each consumer now runs one loop for its whole life.
 
+**Starting twice at once.** Both gateways create the database tables. "Create if missing" is a check
+followed by an action, so two processes can both see "missing", and one then crashes. `init_db` takes
+a Postgres advisory lock first, so they go one at a time.
+
 **Waiting for dependencies.** Services start in any order. Connecting while Python *imports* the
 module turns "Postgres is still starting" into a crash. Setup now runs in the app's `lifespan`, with
 retries (`app/main.py`).
@@ -364,37 +373,39 @@ fails, then undo it.
 | In `disconnect`, remove the first `if` | Safe reconnects |
 
 ### Lab 3: kill the relay
-Stop the relay and run `python -m scripts.demo`.
+Run `docker compose stop relay`, then `python -m scripts.demo`.
 **Expect:** Alice still gets her ACK, but the demo times out waiting for Bob. Look at the waiting row:
 ```powershell
 docker compose exec postgres psql -U postgres -d whatsapp_clone -c "select id, content, published_at from outbox_events"
 ```
-Start the relay and run the query again.
+Run `docker compose start relay` and then the query again.
 
 ### Lab 4: take Kafka away
 Run `docker compose stop kafka`, then the demo, then `docker compose start kafka`.
 **Expect:** the relay reports failures with growing pauses, then catches up without help.
 
 ### Lab 5: two gateways
-Start a second API, using the **same** `SECRET_KEY`:
-```powershell
-$env:GATEWAY_ID = "gateway-b"; uvicorn app.main:app --port 8001
-python -m scripts.demo --bob-url http://localhost:8001
-```
+Run `python -m scripts.check_two_gateways`. It puts Alice on gateway A and Bob on gateway B, sends
+one message, and finds it in Redis, Kafka and Cassandra. Read the script next to
+[section 2](#2-one-message-start-to-finish): each check is one arrow in the diagram.
+
 Watch the routing with `docker compose exec redis redis-cli psubscribe "gateway-channel:*"`.
-**Then:** give both the same `GATEWAY_ID`. What breaks, and why?
+**Then:** in `docker-compose.yml`, give both gateways the same `GATEWAY_ID`, run
+`docker compose up -d`, and repeat. What breaks, and why?
 
 ### Lab 6: crash a gateway
-While the demo is connected, end the API process from Task Manager so that it can't clean up. Then
-run `docker compose exec redis redis-cli keys "*"` now and again a minute later.
-**Expect:** `conn:` keys disappear and `devices:` keys stay.
+Start the demo and, while it's connected, run `docker compose kill gateway-a gateway-b`. `kill`
+gives them no chance to clean up. Then run `docker compose exec redis redis-cli keys "*"` now and
+again a minute later.
+**Expect:** `conn:` keys disappear and `devices:` keys stay. Bring the gateways back with
+`docker compose up -d`.
 
 ### Lab 7: watch consumer lag
-Stop the fan-out consumer, run the demo a few times, then:
+Run `docker compose stop fanout`, run the demo a few times, then:
 ```powershell
 docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:29092 --describe --group fan-out-consumer-group
 ```
-**Expect:** `LAG` is the number of unread events. It returns to 0 after the consumer restarts.
+**Expect:** `LAG` is the number of unread events. It returns to 0 after `docker compose start fanout`.
 
 ## 12. What happens when each part fails
 

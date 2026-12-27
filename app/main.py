@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
+from app.config import GATEWAY_ID
 from app.database import init_db
 from app.routes import router as rest_router
 from app.websocket import router as ws_router
@@ -25,3 +26,8 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Whatsapp clone fullscale", lifespan=lifespan)
 app.include_router(rest_router)
 app.include_router(ws_router)
+
+@app.get("/health")
+async def health():
+    # Only says that this process is responding. It names itself so you can see who nginx chose
+    return {"status": "ok", "gateway": GATEWAY_ID}

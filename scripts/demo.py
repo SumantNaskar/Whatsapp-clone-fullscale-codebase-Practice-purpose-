@@ -2,7 +2,7 @@
 
 Start the API, the outbox relay and the fan-out consumer first (see README.md), then run:
     python -m scripts.demo
-    python -m scripts.demo --bob-url http://localhost:8001    (Bob on a second gateway)
+    python -m scripts.demo --bob-url http://127.0.0.1:8001    (Bob on a second gateway)
 """
 import argparse
 import asyncio
@@ -67,7 +67,7 @@ async def main(alice_url:str, bob_url:str):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--alice-url", default="http://localhost:8000")
-    parser.add_argument("--bob-url", default="http://localhost:8000")
+    parser.add_argument("--alice-url", default="http://127.0.0.1:8000")
+    parser.add_argument("--bob-url", default="http://127.0.0.1:8000")
     args = parser.parse_args()
     asyncio.run(main(args.alice_url, args.bob_url))

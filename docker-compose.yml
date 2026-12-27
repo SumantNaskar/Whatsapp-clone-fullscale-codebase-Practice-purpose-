@@ -1,12 +1,90 @@
-# The five services the app depends on, for local learning only: one node each, default passwords,
-# and ports open to this computer alone.
+# The whole system, for local learning only: one node of each store, default passwords, and ports
+# open to this computer alone.
+#
+#   docker compose up -d --build                                  everything
+#   docker compose up -d postgres redis cassandra kafka           only the stores
+#
+# SECRET_KEY comes from the .env file. See README.md.
+
+x-app: &app
+  build: .
+  image: whatsapp-clone-app
+  environment: &app-env
+    DATABASE_URL: postgresql+psycopg://postgres:password@postgres/whatsapp_clone
+    REDIS_HOST: redis
+    CASSANDRA_HOSTS: cassandra
+    KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+    MINIO_ENDPOINT: minio:9000
+  # Restarts a process that crashed. A container you kill yourself stays down
+  restart: on-failure
+
+x-gateway: &gateway
+  <<: *app
+  # Uvicorn logs WebSocket URLs, which contain login tokens, so only warnings are logged
+  command: uvicorn app.main:app --host 0.0.0.0 --log-level warning
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://localhost:8000/health', timeout=3)"]
+    interval: 5s
+    timeout: 5s
+    start_period: 60s
+  depends_on:
+    postgres: {condition: service_healthy}
+    cassandra: {condition: service_healthy}
+    redis: {condition: service_started}
+    kafka: {condition: service_started}
+
+x-worker: &worker
+  <<: *app
+  # The gateways create the tables
+  depends_on:
+    gateway-a: {condition: service_healthy}
+
 services:
+  # The front door
+  nginx:
+    image: nginx:1.27-alpine
+    volumes: ["./nginx/nginx.conf:/etc/nginx/nginx.conf:ro"]
+    ports: ["127.0.0.1:8000:80"]
+    depends_on:
+      gateway-a: {condition: service_healthy}
+      gateway-b: {condition: service_healthy}
+
+  # Two copies of the same program. Only GATEWAY_ID differs
+  gateway-a:
+    <<: *gateway
+    environment:
+      <<: *app-env
+      GATEWAY_ID: gateway-a
+      SECRET_KEY: ${SECRET_KEY:?create a .env file first, see README.md}
+    ports: ["127.0.0.1:8001:8000"]
+
+  gateway-b:
+    <<: *gateway
+    environment:
+      <<: *app-env
+      GATEWAY_ID: gateway-b
+      SECRET_KEY: ${SECRET_KEY:?create a .env file first, see README.md}
+    ports: ["127.0.0.1:8002:8000"]
+
+  relay:
+    <<: *worker
+    command: python -m app.outbox
+
+  fanout:
+    <<: *worker
+    command: python -m app.kafka_fanout_consumer
+
+  # The stores
   postgres:
     image: postgres:16
     environment:
       POSTGRES_PASSWORD: password
       POSTGRES_DB: whatsapp_clone
     ports: ["127.0.0.1:5432:5432"]
+    healthcheck:
+      # -h: while it sets itself up, Postgres only listens on a local socket
+      test: ["CMD", "pg_isready", "-h", "localhost", "-U", "postgres"]
+      interval: 2s
 
   redis:
     image: redis:7
@@ -18,15 +96,22 @@ services:
       MAX_HEAP_SIZE: 512M
       HEAP_NEWSIZE: 128M
     ports: ["127.0.0.1:9042:9042"]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/$$(hostname -i)/9042"]
+      interval: 5s
+      start_period: 120s
 
   kafka:
     image: apache/kafka:3.9.0
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,CONTROLLER://0.0.0.0:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:29092
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      # Kafka tells each client which address to use next, so containers (kafka:19092) and
+      # programs on this computer (127.0.0.1:29092) need a listener each
+      KAFKA_LISTENERS: HOST://0.0.0.0:29092,DOCKER://0.0.0.0:19092,CONTROLLER://localhost:9093
+      KAFKA_ADVERTISED_LISTENERS: HOST://127.0.0.1:29092,DOCKER://kafka:19092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: HOST:PLAINTEXT,DOCKER:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: DOCKER
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
@@ -34,6 +119,9 @@ services:
     ports: ["127.0.0.1:29092:29092"]
 
   minio:
+    # Only needed for photo and file uploads. Docker Hub and quay.io both refused this image when it
+    # was last tried (December 2026), so it's optional: docker compose --profile media up -d
+    profiles: ["media"]
     image: minio/minio:latest
     command: server /data
     ports: ["127.0.0.1:9000:9000"]

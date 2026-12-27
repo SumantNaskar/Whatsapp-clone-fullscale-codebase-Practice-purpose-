@@ -32,8 +32,47 @@ python -m pytest                     # the whole system, with the servers faked
 
 ## Run the real system
 
+Create a `.env` file once. Compose reads it, and git ignores it:
+
 ```powershell
-docker compose up -d
+"SECRET_KEY=$(python -c 'import secrets; print(secrets.token_hex(32))')" | Set-Content .env
+```
+
+Then start everything. The first run takes a few minutes to download and build:
+
+```powershell
+docker compose up -d --build --wait
+```
+
+| Container | What it is | Port on this computer |
+|---|---|---|
+| `nginx` | The front door. Sends each user to the gateway with fewer connections | 8000 |
+| `gateway-a`, `gateway-b` | The same API and WebSocket gateway, twice | 8001, 8002 |
+| `relay` | Outbox relay | |
+| `fanout` | Fan-out consumer | |
+| `postgres`, `redis`, `cassandra`, `kafka` | The stores | 5432, 6379, 9042, 29092 |
+
+Watch two users talk, then follow one message across both gateways and into every store:
+
+```powershell
+python -m scripts.demo
+python -m scripts.check_two_gateways
+```
+
+The REST API is documented at <http://localhost:8000/docs>. `docker compose logs -f relay fanout`
+shows the workers, and `docker compose down` stops everything and deletes its data.
+
+**After editing code in `app/`**, run `docker compose up -d --build` again: containers run a copy.
+
+**Uploads need MinIO**, which is off by default because its public image could no longer be
+downloaded in December 2026. Everything else works without it.
+
+### Or run the processes yourself
+
+This is handier while you change code. Start only the stores:
+
+```powershell
+docker compose up -d --wait postgres redis cassandra kafka
 $env:SECRET_KEY = python -c "import secrets; print(secrets.token_hex(32))"
 $env:SECRET_KEY                      # copy this: every API process needs the same key
 ```
@@ -47,16 +86,7 @@ Then start each process in its own terminal, with `.venv` activated:
 | Fan-out consumer | `python -m app.kafka_fanout_consumer` | |
 | Offline push consumer (optional) | `python -m app.offline_push_consumer` | Firebase or Apple credentials |
 
-Cassandra can take a minute or two to start. The API retries while it waits; if it gives up,
-start it again. The consumers may print `UNKNOWN_TOPIC_OR_PART` until the first message is sent.
-
-Finally, watch two users talk:
-
-```powershell
-python -m scripts.demo
-```
-
-The REST API is documented at <http://localhost:8000/docs>.
+The consumers may print `UNKNOWN_TOPIC_OR_PART` until the first message is sent.
 
 ## Settings
 
@@ -67,9 +97,9 @@ All are environment variables. The defaults match `docker-compose.yml`.
 | `SECRET_KEY` | none | Required. Signs login tokens |
 | `GATEWAY_ID` | `gateway-local` | Must be different for every API process |
 | `DATABASE_URL` | local Postgres | |
-| `REDIS_HOST`, `REDIS_PORT` | `localhost`, `6379` | |
-| `CASSANDRA_HOSTS` | `localhost` | Comma-separated |
-| `KAFKA_BOOTSTRAP_SERVERS` | `localhost:29092` | |
+| `REDIS_HOST`, `REDIS_PORT` | `127.0.0.1`, `6379` | |
+| `CASSANDRA_HOSTS` | `127.0.0.1` | Comma-separated |
+| `KAFKA_BOOTSTRAP_SERVERS` | `127.0.0.1:29092` | |
 | `MINIO_ENDPOINT` | `localhost:9000` | How the server reaches storage |
 | `MINIO_PUBLIC_ENDPOINT` | `localhost:9000` | How users reach storage |
 | `FCM_CREDENTIAL_PATH` | none | Android push |
