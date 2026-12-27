@@ -14,6 +14,7 @@ from app.channel_fanout import parse_batch, subscribers_in
 from app.config import CHANNEL_BATCHES_TOPIC, PUSH_PROVIDER
 from app.connection_manager import manager
 from app.database import SessionLocal
+from app.events import sent_since
 from app.kafka_consumer import consume, run_consumers
 from app.models import Chat, ChatMember, PushToken, UserProfile
 from app.push_notification import get_provider, use_fake_providers
@@ -41,8 +42,8 @@ async def handle_event(event:dict):
     chat_id = event["chat_id"]
     with SessionLocal() as db:
         # A channel's only member is its owner, so channel posts notify nobody here
-        others = [user_id for user_id, in db.query(ChatMember.user_id).filter(
-            ChatMember.chat_id == chat_id, ChatMember.user_id != event["sender_id"])]
+        others = [user_id for user_id, joined in db.query(ChatMember.user_id, ChatMember.created_at).filter(
+            ChatMember.chat_id == chat_id, ChatMember.user_id != event["sender_id"]) if sent_since(event, joined)]
         await notify_offline(db, willing(db, others, event), "New message", "You have a new message", {"chat_id": chat_id})
 
 async def handle_batch(batch:dict):

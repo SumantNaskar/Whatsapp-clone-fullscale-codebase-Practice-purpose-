@@ -7,7 +7,7 @@ A change and the event that announces it are committed together, so members can'
 that didn't happen, or miss something that did.
 """
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import Field
 from sqlalchemy.orm import Session
 from typing import Literal
 
@@ -16,6 +16,7 @@ from app.blocking import who_blocked
 from app.database import get_db
 from app.models import Channel, Chat, ChatMember, User
 from app.outbox import add_event
+from app.schemas import BaseModel
 
 router = APIRouter()
 

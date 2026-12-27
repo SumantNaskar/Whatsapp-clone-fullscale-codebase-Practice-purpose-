@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import Field
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -28,7 +28,7 @@ from app.connection_manager import manager
 from app.database import get_db
 from app.events import utc
 from app.models import LoginSession, PushToken, RefreshToken, User
-from app.schemas import Token, UserCreate, UserLogin
+from app.schemas import BaseModel, Token, UserCreate, UserLogin
 
 router = APIRouter(prefix="/auth")
 

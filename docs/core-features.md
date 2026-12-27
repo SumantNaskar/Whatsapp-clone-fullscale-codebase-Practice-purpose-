@@ -278,7 +278,9 @@ is a guess, and the migration says so.
 **Two decisions about information.**
 - Strangers get "No such group" both for a group that doesn't exist and for one they aren't in. Different
   answers would let anyone discover which groups exist.
-- New members don't see messages from before they joined.
+- New members don't see messages from before they joined. This must hold on *every* path. The first version applied it
+  only to the history, and a reaction to an old message then delivered its whole text to the newcomer. See
+  [the review](review.md#finding-1-a-reaction-reveals-the-past).
 
 **Cost.** Changes to one group now happen one at a time. Groups change rarely, so nobody notices. The lock
 mode matters, though. Every new message refers to the same `chats` row, and a plain `FOR UPDATE` would make

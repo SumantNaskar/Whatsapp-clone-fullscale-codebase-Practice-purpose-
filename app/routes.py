@@ -2,7 +2,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from pydantic import BaseModel, Field
+from pydantic import Field
 from typing import Literal
 from datetime import datetime, timezone
 import base64
@@ -10,7 +10,7 @@ import uuid
 
 from app.database import get_db
 from app.models import Block, User, Chat, ChatMember, Channel, ChannelSubscriber, DeviceKey, PushToken
-from app.schemas import ChatCreate, ChannelCreate, ChatOut
+from app.schemas import BaseModel, ChatCreate, ChannelCreate, ChatOut
 from app.auth import Login, get_current_user, get_login
 from app.blocking import blocks_by_viewer, either_blocked, for_viewer, who_blocked
 from app.connection_manager import manager
@@ -32,6 +32,9 @@ def create_chat(payload:ChatCreate, current_user:User=Depends(get_current_user),
     if payload.is_group and not payload.title:
         raise HTTPException(status_code=400, detail="Group needs title")
     others = {m.id for m in members} - {current_user.id}
+    # Blocking and admin roles both rely on this: more than two people make a group
+    if not payload.is_group and len(others) != 1:
+        raise HTTPException(status_code=400, detail="A direct chat is with exactly one other person")
     # Nobody can be pulled into a chat by someone they blocked
     if who_blocked(db, current_user.id, others) or (not payload.is_group and either_blocked(db, current_user.id, others)):
         raise HTTPException(status_code=403, detail="You can't start a chat with this person")
@@ -142,7 +145,7 @@ def get_one_message(chat_id:int, message_id:uuid.UUID, sent_at:datetime,
 
 def members_since(db:Session, chat_id:int, user:User):
     """When each member joined. Channels have no receipts, so their subscribers are refused."""
-    joined = {m.user_id: m.created_at for m in db.query(ChatMember).filter(ChatMember.chat_id == chat_id)}
+    joined = {m.user_id: m.created_at for m in db.query(ChatMember).filter(ChatMember.chat_id == chat_id).order_by(ChatMember.user_id)}
     if user.id not in joined:
         raise HTTPException(status_code=403, detail="Not a member of this chat")
     return joined

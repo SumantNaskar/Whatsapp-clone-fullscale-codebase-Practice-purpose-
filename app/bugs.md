@@ -76,3 +76,8 @@
 [x] websocket.py: the login token was in the WebSocket URL, where logs and browser histories keep it. nginx's error log was almost switched off to hide it. Now it's the first message. Keeping secrets out of logs.
 [x] websocket.py: one binary message broke the connection with an unhandled error. Now it gets the same answer as any malformed message. Validation at the boundary.
 [x] docker-compose.yml: one message could be up to 16 MB, Uvicorn's default. Now 1 MB, which matters more since strangers can send one. Attack surface.
+12. Found in the review before merging
+[x] kafka_fanout_consumer.py, sync.py, offline_push_consumer.py: a reaction to an old group message, or an edit of it, sent its whole text to people who joined later. History hid it, the other paths didn't. One rule on every path.
+[x] routes.py: a "direct" chat could have three members or one, which the rules for blocking don't cover. Preconditions.
+[x] schemas.py: the character NUL, which Postgres can't store, ended the connection or gave a 500. Validation at the boundary.
+[x] routes.py: the lists of who read a message came back in no particular order, so a client that compares them sees changes that aren't there. Queries have no order unless you ask for one.

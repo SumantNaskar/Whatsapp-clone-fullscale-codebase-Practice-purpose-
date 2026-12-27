@@ -204,6 +204,22 @@ async def group_admin():
     check(f"two admins leaving at once always leave one behind ({sum(outcomes)} of 20)", all(outcomes))
 
 @feature
+async def new_members_and_old_messages():
+    alice, bob, carol = await new_people("alice", "bob", "carol")
+    group = await new_chat(alice, bob, title="Surprise party")
+    async with alice, bob, carol:
+        secret = await alice.say(group, unique("carol mustn't know"))
+        await bob.got("MESSAGE", message_id=secret["msg_id"])
+        await alice.api("POST", f"/chats/{group}/members", {"username": carol.name})
+        await bob.do("REACTION", group, secret, emoji="🎉")
+        check("Alice sees Bob's reaction to an old message", await alice.got("MESSAGE_UPDATED", message_id=secret["msg_id"]))
+        welcome = await alice.say(group, unique("hi carol"))
+        check("Carol, who joined later, gets what is said now", await carol.got("MESSAGE", message_id=welcome["msg_id"]))
+        check("but the reaction doesn't show her the old message", not await carol.got("MESSAGE_UPDATED", 0))
+        carol.positions[group] = secret["sent_at"]
+        check("and neither does catching up", secret["msg_id"] not in [e.get("message_id") for e in await carol.sync()])
+
+@feature
 async def history_paging_and_catch_up():
     bob, *friends = await new_people("bob", *["friend"]*10)
     group = await new_chat(bob, *friends, title="Busy")

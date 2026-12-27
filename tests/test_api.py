@@ -23,6 +23,10 @@ def test_register_login_and_use_the_token(client):
     assert client.get("/chats", headers={"Authorization": "Bearer "+token}).json() == []
     assert client.post("/auth/login", json={**account, "password": "x"}).status_code == 401
 
+def test_nul_characters_are_refused_not_crashed_on(client):
+    assert client.post("/auth/register", json={"username": "ca\0rol", "password": "password1"}).status_code == 422
+    assert client.post("/chats", json={"member_usernames": ["b\0b"]}, headers=headers(1)).status_code == 422
+
 @pytest.mark.parametrize("password", ["short", "a"*73, "é"*40])
 def test_password_rules(client, password):
     assert client.post("/auth/register", json={"username": "carol", "password": password}).status_code == 422

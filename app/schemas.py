@@ -1,10 +1,21 @@
-from pydantic import BaseModel, Field, TypeAdapter, field_validator
+from pydantic import BaseModel as PydanticModel, Field, TypeAdapter, field_validator
 from typing import Annotated, Literal, Optional, Union
 from datetime import datetime
 from uuid import UUID
 
 # bcrypt only uses the first 72 bytes of its input
 BCRYPT_MAX_BYTES = 72
+
+class BaseModel(PydanticModel):
+    """For everything a client sends. Postgres can't store the character NUL, so without this check one
+    in a message ended the connection, and one in a name gave a 500."""
+    @field_validator("*")
+    @classmethod
+    def no_nul(cls, value):
+        for text in value if isinstance(value, list) else [value]:
+            if isinstance(text, str) and "\0" in text:
+                raise ValueError("Contains a NUL character")
+        return value
 
 class UserCreate(BaseModel):
     username: str = Field(min_length=3, max_length=50)

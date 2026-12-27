@@ -52,7 +52,7 @@ def test_ping_revives_an_expired_registration(client, redis):
         assert alice.receive_json() == {"type": "PONG"}
         assert redis.ttl("conn:1:phone") > 0
 
-@pytest.mark.parametrize("raw", ["not json", "[]", '{"type": "NOPE"}', '{"type": "MESSAGE", "chat_id": 1}'])
+@pytest.mark.parametrize("raw", ["not json", "[]", '{"type": "MESSAGE", "chat_id": 1, "content": "a\\u0000b"}', '{"type": "NOPE"}', '{"type": "MESSAGE", "chat_id": 1}'])
 def test_malformed_envelope_keeps_the_connection(client, raw):
     with connect(client, 1) as alice:
         alice.send_text(raw)

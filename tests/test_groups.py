@@ -3,8 +3,12 @@ admins needs real row locks, so it's tested on real Postgres by scripts/check_fe
 from datetime import datetime, timedelta, timezone
 from uuid import uuid1
 import pytest
-from app import cassandra_db, kafka_fanout_consumer, models
-from tests.conftest import headers
+from app import cassandra_db, kafka_fanout_consumer, models, outbox
+from app.events import utc_iso
+from tests.conftest import connect, headers
+from tests.test_blocking import events
+from tests.test_changes import relay
+from tests.test_history import ago, ask, send
 
 @pytest.fixture
 def group(client):
@@ -75,3 +79,31 @@ def test_new_members_do_not_see_older_messages(client, group, sessions, cassandr
     client.post(f"/chats/{group}/members", json={"username": "eve"}, headers=headers(1))
     history = client.get(f"/chats/{group}/messages", headers=headers(3)).json()
     assert [m["content"] for m in history] == ["after"] and history[0]["sent_at"].endswith("+00:00")
+
+@pytest.mark.parametrize("change", ["EDIT", "REACTION"])
+def test_a_change_to_an_older_message_does_not_show_it_to_new_members(client, group, sessions, cassandra, monkeypatch, change):
+    """The update carries the whole text, so without a check it undoes the rule above."""
+    send(sessions, "before Eve", chat_id=group)
+    client.post(f"/chats/{group}/members", json={"username": "eve"}, headers=headers(1))
+    with sessions() as db:  # SQLite rounds this down to a whole second
+        db.query(models.ChatMember).filter_by(chat_id=group, user_id=3).update({"created_at": datetime.now(timezone.utc)})
+        db.commit()
+    (original,) = events(sessions)
+    with sessions() as db:
+        outbox.enqueue(db, group, 1, change, {"msg_id": str(original["message_id"]), "emoji": "👍",
+                                             "msg_sent_at": utc_iso(original["sent_at"])}, content="edited")
+    relay(sessions)
+    sent = []
+    async def record(user_id, envelope):
+        sent.append(user_id)
+    monkeypatch.setattr(kafka_fanout_consumer.manager, "send_to_user", record)
+    client.portal.call(kafka_fanout_consumer.handle_event, original)  # also when the message itself arrives late
+    client.portal.call(kafka_fanout_consumer.handle_event, events(sessions, change)[0])
+    assert sorted(sent) == [1, 2, 2]
+    with connect(client, 3) as eve:
+        caught_up, _ = ask(eve, {str(group): ago(minutes=1)})
+    assert [e["type"] for e in caught_up if e["type"] != "GROUP_UPDATE"] == []
+
+@pytest.mark.parametrize("names", [[], ["alice"], ["bob", "eve"]])
+def test_a_direct_chat_is_between_two_people(client, names):
+    assert client.post("/chats", json={"member_usernames": names}, headers=headers(1)).status_code == 400

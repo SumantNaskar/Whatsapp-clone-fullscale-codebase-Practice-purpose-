@@ -53,6 +53,12 @@ def subject(event:dict):
         return about(event["payload"])
     return None
 
+def sent_since(event:dict, joined:datetime):
+    """Whether the message an event is about was sent after someone joined. Their history starts there, and a
+    new reaction to an older message, which carries its whole text, mustn't show it to them either."""
+    key = subject(event)
+    return key is None or joined is None or utc(key[0]) >= utc(joined)
+
 def about(payload:dict):
     return datetime.fromisoformat(payload["msg_sent_at"]), UUID(payload["msg_id"])
 
